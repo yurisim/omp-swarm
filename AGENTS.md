@@ -20,7 +20,7 @@ Concise repo rules for `omp-swarm`. Keep this file short: it loads on every turn
   - `AGENTS.md`, `README.md`, `docs/**`: no code test suite (verify any cited commands/paths exist).
 - **Test ids:**
   - Bun: title regex (`bun test <test file> -t "<title>"`; e.g. `tests/omp_swarm.test.ts` or `tests/omp_swarm_constellation.test.ts`).
-  - Playwright: `bunx playwright test e2e/<file> -g "<title>"`. Browser tests are `e2e/*.e2e.ts` so `bun test` never collects them; one-time setup: `bun install && bunx playwright install chromium`.
+  - Playwright: `bunx playwright test e2e/<file> -g "<title>"`. Browser tests are `e2e/*.e2e.ts` so `bun test` never collects them; one-time setup: `bun install && bunx playwright install chromium firefox`.
   - Python: dotted unittest id from repo root (`python -m unittest tests.<module>.<Class>.<method>`).
 - **Wave-0 red:** run each new spec test alone using the test-id command above. It must fail on an assertion, not on an import, load, or harness error.
 - **Skills per file type** (for `synth` rule 8 and `adversarial-reviewer` rule 97):

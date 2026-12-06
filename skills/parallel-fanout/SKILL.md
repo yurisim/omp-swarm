@@ -48,6 +48,7 @@ Barrier: the project's AGENTS.md pipeline section names the command (`<barrier>`
 2. Each later wave: one `tasks[]` batch, one item per slice.
    - Keep batch `context` slim: cite the `local://` plan and contract paths (plus `BASE` sha and the project's barrier command or no-barrier acceptance rules) instead of pasting full shared contracts into every wave's batch context. Keep # Goal to one short, wave-specific line (≤48 chars) rather than repeating a long paragraph across waves.
    - Each item's `task` is the slice JSON verbatim, `agent` comes from the spec, and `name` is the slice id.
+   - When the batch has 2+ `synth` items, add one line to `context` under `# Contract`: `- Peers: <slice id> (<its owns, comma-separated>); <slice id> (<its owns>)`, naming every `synth` item of the batch. Omit it for an isolated wave.
    - Never use the generic `task` agent for an implementation slice: it lacks `synth`'s output schema and Turn 1 gate. When the user explicitly asks for coordinator-authored work in a file a `synth` slice owns during a run, section 3 "Owner edits" still applies: tell the user that change goes to the owning synth.
    - When `wave0-red` ran, spawn the wave-0 review (skill://adversarial-review, "Wave-0 review") in the same response as the wave 1 batch; for an isolated wave, finish that review first (section 3 "Isolated wave (trial)").
    - Only when the user asks for an isolated wave, add `"isolated": true` to every `synth` item of the batch and follow section 3 "Isolated wave (trial)".
@@ -59,7 +60,7 @@ Barrier: the project's AGENTS.md pipeline section names the command (`<barrier>`
 
 While slices run, do only coordinator-owned work already due. When none is left, end the turn; slice results and messages wake it. Never call `wait` to poll. Apply every `planDeviations` entry to dependent artifacts before gating. For a result arriving before the wave finishes, run its `sonic` gate if applicable, then end with one line naming what is still running, not a result summary.
 
-**Peer-to-peer coordination:** Sibling `synth` slices in the same wave may resolve minor interface or symbol questions directly with a peer via `write agent://<peer>` (Antigravity: `post_message` mentioning `@<peer>`), strictly within `owns` and approved contracts, without bouncing through the coordinator (still never editing another slice's `owns` or changing contracts).
+**Peer-to-peer coordination:** Sibling `synth` slices in the same wave settle questions about each other's files directly with the owning peer from the `Peers:` line via `write agent://<peer>` (Antigravity: `post_message` mentioning `@<peer>`), strictly within `owns` and approved contracts, without bouncing through the coordinator (still never editing another slice's `owns` or changing contracts).
 
 **Owner edits:** Keep `OWNERS` (slice id → current implementation agent id) from wave 1 spawn through the final audit gate. Route all changes within `synth` ownership to that owner, never inline, to preserve review routing by author family. The coordinator edits wave-0 artifacts, its own docs, and `sonic` text except when routing an advisory, gate failure, or audit finding to the `sonic` owner.
 

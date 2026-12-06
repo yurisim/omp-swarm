@@ -13,5 +13,9 @@ export default defineConfig({
 		reuseExistingServer: false,
 	},
 	use: { baseURL },
-	projects: [{ name: "chromium", use: { browserName: "chromium" } }],
+	projects: [
+		{ name: "chromium", use: { browserName: "chromium" } },
+		// Firefox runs only tests tagged @firefox, to keep the suite fast.
+		{ name: "firefox", use: { browserName: "firefox" }, grep: /@firefox/ },
+	],
 });

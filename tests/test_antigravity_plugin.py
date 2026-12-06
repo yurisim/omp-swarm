@@ -29,7 +29,7 @@ class AntigravityPluginTest(unittest.TestCase):
         self.assertTrue(plugin_path.is_file(), "plugin.json must exist at repository root")
         data = json.loads(plugin_path.read_text(encoding="utf-8"))
         self.assertIsInstance(data, dict)
-        self.assertEqual(data.get("name"), "omp-gated-pipeline")
+        self.assertEqual(data.get("name"), "omp-swarm")
         self.assertIsInstance(data.get("version"), str)
         self.assertTrue(data["version"].strip())
         self.assertIsInstance(data.get("description"), str)
@@ -37,13 +37,13 @@ class AntigravityPluginTest(unittest.TestCase):
         repo = data.get("repository")
         self.assertIsInstance(repo, dict)
         self.assertEqual(repo.get("type"), "git")
-        self.assertTrue(isinstance(repo.get("url"), str) and "omp-gated-pipeline" in repo["url"])
+        self.assertTrue(isinstance(repo.get("url"), str) and "omp-swarm" in repo["url"])
 
     def test_omp_package_json_preserved(self):
         pkg_path = ROOT / "package.json"
         self.assertTrue(pkg_path.is_file(), "package.json must exist at repository root")
         data = json.loads(pkg_path.read_text(encoding="utf-8"))
-        self.assertEqual(data.get("name"), "omp-gated-pipeline")
+        self.assertEqual(data.get("name"), "omp-swarm")
         self.assertIs(data.get("private"), True)
         self.assertIsInstance(data.get("version"), str)
         self.assertTrue(data["version"])
@@ -52,10 +52,10 @@ class AntigravityPluginTest(unittest.TestCase):
         self.assertIsInstance(data.get("omp"), dict)
 
     def test_rule_frontmatter_and_antigravity_note(self):
-        rule_path = ROOT / "rules" / "gated-pipeline.md"
+        rule_path = ROOT / "rules" / "omp-swarm.md"
         text = rule_path.read_text(encoding="utf-8")
         frontmatter, body = parse_frontmatter(text)
-        self.assertIsNotNone(frontmatter, "rules/gated-pipeline.md must start with YAML frontmatter")
+        self.assertIsNotNone(frontmatter, "rules/omp-swarm.md must start with YAML frontmatter")
         self.assertRegex(frontmatter, r"(?m)^description:\s+\S+")
         self.assertRegex(frontmatter, r"(?m)^alwaysApply:\s+true\s*$")
         self.assertRegex(frontmatter, r"(?m)^trigger:\s+always_on\s*$")
@@ -144,7 +144,7 @@ class AntigravityPluginTest(unittest.TestCase):
         self.assertIn("different family/line", review_ag)
 
     def test_swarm_reliability_and_reviewer_fallbacks(self):
-        rule_text = (ROOT / "rules" / "gated-pipeline.md").read_text(encoding="utf-8")
+        rule_text = (ROOT / "rules" / "omp-swarm.md").read_text(encoding="utf-8")
         fanout_ag = (ROOT / "skills" / "parallel-fanout" / "antigravity.md").read_text(encoding="utf-8")
         review_ag = (ROOT / "skills" / "adversarial-review" / "antigravity.md").read_text(encoding="utf-8")
 

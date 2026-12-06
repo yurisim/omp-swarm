@@ -1,9 +1,9 @@
 {
-  "name": "omp-gated-pipeline",
-  "version": "1.3.33",
+  "name": "omp-swarm",
+  "version": "1.3.34",
   "description": "Gated plan pipeline: deterministic plan preflight, synth feasibility gate, parallel barrier fan-out, and adversarial diff audit.",
   "repository": {
     "type": "git",
-    "url": "https://github.com/yurisim/omp-gated-pipeline.git"
+    "url": "https://github.com/yurisim/omp-swarm.git"
   }
 }

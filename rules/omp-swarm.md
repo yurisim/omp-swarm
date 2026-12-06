@@ -1,5 +1,5 @@
 ---
-description: Gated plan pipeline (omp-gated-pipeline) - fan-out, deterministic plan preflight, post-implementation adversarial review
+description: Gated plan pipeline (omp-swarm) - fan-out, deterministic plan preflight, post-implementation adversarial review
 alwaysApply: true
 trigger: always_on
 agents: main

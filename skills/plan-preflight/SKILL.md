@@ -9,7 +9,7 @@ description: Main-session coordinator only; subagents never load this skill. Zer
 
 Run from the repository root (stdlib Python 3.10+):
 
-    python ~/.omp/plugins/node_modules/omp-gated-pipeline/skills/plan-preflight/preflight.py - < local://<slug>-plan.md
+    python ~/.omp/plugins/node_modules/omp-swarm/skills/plan-preflight/preflight.py - < local://<slug>-plan.md
 
 `-` reads the plan from stdin; a file path works too. `--root <dir>` overrides the repo root (default `git rev-parse --show-toplevel`, else cwd).
 

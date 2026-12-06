@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Concise repo rules for `omp-gated-pipeline`. Keep this file short: it loads on every turn and is read by `synth` and `adversarial-reviewer` on spawn.
+Concise repo rules for `omp-swarm`. Keep this file short: it loads on every turn and is read by `synth` and `adversarial-reviewer` on spawn.
 
 ## Repo invariants
 
@@ -9,7 +9,7 @@ Concise repo rules for `omp-gated-pipeline`. Keep this file short: it loads on e
 - **Version hook:** `.githooks/pre-commit` (kept LF via `.gitattributes`) auto-bumps the patch `version` in both `package.json` and `plugin.json` whenever staged changes touch `skills/`, `agents/`, `rules/`, or `extensions/`. It fails if either manifest has unstaged edits.
 - **Lazy test imports in `tests/omp_swarm.test.ts`:** keep per-test dynamic imports of `extensions/omp-swarm/*` so parallel wave-1 slices running `-t` filters do not fail on sibling files.
 
-## Pipeline - omp-gated-pipeline specifics
+## Pipeline - omp-swarm specifics
 
 - **Barrier:** none. Use the no-barrier path in `skill://parallel-fanout`.
 - **Integration command** (run from repo root): `bun test tests/ && python -m unittest discover -s tests && bunx playwright test`
@@ -30,5 +30,5 @@ Concise repo rules for `omp-gated-pipeline`. Keep this file short: it loads on e
 - **KNOWN sources:** none (no tracked defect docs).
 - **Docs-only:** `README.md` and `docs/**` are not read by any code or test. Files under `skills/**`, `agents/**`, `rules/**`, and `hooks.json` are read by `tests/test_antigravity_plugin.py` and are never docs-only.
 - **Review conventions:**
-  - Changes to `skills/*/SKILL.md` or `rules/gated-pipeline.md`: check parity with `skills/*/antigravity.md` and `tests/test_antigravity_plugin.py`.
+  - Changes to `skills/*/SKILL.md` or `rules/omp-swarm.md`: check parity with `skills/*/antigravity.md` and `tests/test_antigravity_plugin.py`.
   - Changes to `extensions/omp-swarm/ui.ts`: preserve safe HTML/Markdown escaping (no raw HTML injection) and light/dark contrast tokens.

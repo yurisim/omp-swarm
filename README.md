@@ -1,8 +1,8 @@
-# omp-gated-pipeline
+# omp-swarm
 
 omp plugin package: plan → deterministic preflight (0 model tokens) → task-model slices with a Turn 1 feasibility gate → barrier → one adversarial diff audit.
 
-- `rules/gated-pipeline.md`: always-apply main-session rule: when to plan, fan out, and review.
+- `rules/omp-swarm.md`: always-apply main-session rule: when to plan, fan out, and review.
 - `skills/plan-preflight/`: `preflight.py` checks plan paths/symbols (`[NEW]` exempt) and unlisted callers of changed signatures.
 - `skills/parallel-fanout/`, `skills/adversarial-review/`: pipeline procedure.
 - `skills/color-audit/`: color-meaning audit (one role per color, text or icon on every colored element, per-screen key).
@@ -21,12 +21,12 @@ Requires omp, git and Python 3.10+ on `PATH` (the preflight and metrics scripts 
 
 1. Clone and link the package:
 
-       git clone https://github.com/yurisim/omp-gated-pipeline.git
-       omp plugin link /path/to/omp-gated-pipeline
+       git clone https://github.com/yurisim/omp-swarm.git
+       omp plugin link /path/to/omp-swarm
 
 2. Check that it loaded:
 
-       omp plugin list      # shows omp-gated-pipeline@<version>
+       omp plugin list      # shows omp-swarm@<version>
        omp plugin doctor    # 0 warnings, 0 errors
 
 3. Apply the omp settings in [Required omp settings](#required-omp-settings) and [Model roles](#model-roles).
@@ -48,7 +48,7 @@ The repository root includes `plugin.json`, so Antigravity can load the same `sk
 
        {
          "entries": [
-           { "path": "C:/Users/<you>/projects", "include_only": ["omp-gated-pipeline"] }
+           { "path": "C:/Users/<you>/projects", "include_only": ["omp-swarm"] }
          ]
        }
 
@@ -58,7 +58,7 @@ The repository root includes `plugin.json`, so Antigravity can load the same `sk
 
        {
          "entries": [
-           { "path": "/path/to/omp-gated-pipeline/skills" }
+           { "path": "/path/to/omp-swarm/skills" }
          ]
        }
 

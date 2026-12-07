@@ -379,6 +379,86 @@ describe("Swarm constellation UI", () => {
 		}
 	});
 
+	test("runs member labels along the star ray so a crowded wave overlaps neither labels nor stars", async () => {
+		const { renderSwarmHtml } = await import("../extensions/omp-swarm/ui.ts");
+		const { SwarmStore } = await import(STATE);
+		const store = new SwarmStore();
+		store.registerMember(COORD);
+		const counts = [11, 3, 2, 7];
+		counts.forEach((count, wave) => store.recordTaskBatch("Wave " + (wave + 1),
+			Array.from({ length: count }, (_, k) => ({
+				name: "StrengthenModePresenter" + (wave + 1) + "abcdefghijk"[k],
+				agent: "synth",
+				description: "[NEW] apps/web/src/app/settings/feature-" + k + ".ts",
+			}))));
+		const frame = store.getSnapshot();
+		const { document, api } = makeHarness(renderSwarmHtml());
+		api.render(frame, { view: "Network", followLive: true, cursor: frame.messages.length, selection: undefined });
+		const all = walk(document.getElementById("graph-svg"));
+
+		// Budget per label: 22 clipped name chars or 26 description chars; two lines 12 apart
+		const WIDTH = 200, HALF = 12;
+		const labels = frame.members.filter(member => member.kind !== "main").map(member => {
+			const group = all.find(el => el.dataset.key === "member:" + member.id)!;
+			const circle = walk(group).find(el => el.tag === "circle" && el.classList.contains("member-star"))!;
+			const cx = Number(circle.getAttribute("cx")), cy = Number(circle.getAttribute("cy")), r = Number(circle.getAttribute("r"));
+			const ray = Math.atan2(cy, cx);
+			const texts = walk(group).filter(el => el.tag === "text"
+				&& (el.classList.contains("member-label") || el.classList.contains("member-desc")));
+			expect(texts.length).toBe(2);
+			let gap = 0;
+			for (const text of texts) {
+				const match = (text.getAttribute("transform") ?? "").match(/^rotate\((-?[\d.e+-]+) (-?[\d.e+-]+) (-?[\d.e+-]+)\)$/);
+				expect(match).not.toBeNull();
+				const [deg, px, py] = match!.slice(1).map(Number);
+				// Rotated about its own star, along the ray, never upside down
+				expect(px).toBeCloseTo(cx, 6);
+				expect(py).toBeCloseTo(cy, 6);
+				const turn = deg * Math.PI / 180;
+				expect(Math.abs(Math.sin(turn - ray))).toBeLessThan(1e-6);
+				expect(Math.cos(turn)).toBeGreaterThan(-1e-9);
+				// The text grows away from the hub and starts just outside the star
+				const outward = Math.cos(turn - ray) > 0;
+				expect(text.getAttribute("text-anchor")).toBe(outward ? "start" : "end");
+				gap = (Number(text.getAttribute("x")) - cx) * (outward ? 1 : -1);
+				expect(gap).toBeGreaterThan(r + 5);
+				expect(gap).toBeLessThan(r + 15);
+				expect(Math.abs(Number(text.getAttribute("y")) - cy)).toBeLessThan(9);
+			}
+			expect(texts[0].classList.contains("member-label")).toBe(true);
+			expect(Number(texts[1].getAttribute("y")) - Number(texts[0].getAttribute("y"))).toBeGreaterThan(10);
+			const ux = Math.cos(ray), uy = Math.sin(ray);
+			return { cx, cy, r, ax: cx + ux * gap, ay: cy + uy * gap, bx: cx + ux * (gap + WIDTH), by: cy + uy * (gap + WIDTH) };
+		});
+		expect(labels.length).toBe(23);
+
+		const pointToSegment = (px: number, py: number, s: typeof labels[number]) => {
+			const dx = s.bx - s.ax, dy = s.by - s.ay;
+			const t = Math.max(0, Math.min(1, ((px - s.ax) * dx + (py - s.ay) * dy) / (dx * dx + dy * dy)));
+			return Math.hypot(px - s.ax - t * dx, py - s.ay - t * dy);
+		};
+		for (let i = 0; i < labels.length; i++) {
+			for (let j = 0; j < labels.length; j++) {
+				if (i === j) continue;
+				const a = labels[i], b = labels[j];
+				// Label centre lines lie on rays from the hub, so they never cross: the closest approach is at an endpoint
+				expect(Math.min(pointToSegment(a.ax, a.ay, b), pointToSegment(a.bx, a.by, b))).toBeGreaterThan(2 * HALF);
+				// No label runs through another member's star or halo
+				expect(pointToSegment(b.cx, b.cy, a)).toBeGreaterThan(HALF + b.r + 5);
+			}
+		}
+
+		// Fit covers the far end of every label
+		const [vx, vy, vw, vh] = (api.getViewBox() ?? "").split(/\s+/).map(Number);
+		for (const label of labels) {
+			const far = { x: label.ax + (label.bx - label.ax) * .75, y: label.ay + (label.by - label.ay) * .75 };
+			expect(far.x).toBeGreaterThan(vx);
+			expect(far.x).toBeLessThan(vx + vw);
+			expect(far.y).toBeGreaterThan(vy);
+			expect(far.y).toBeLessThan(vy + vh);
+		}
+	});
+
 	test("wraps a long wave title onto two label lines with the count closing line two", async () => {
 		const { renderSwarmHtml } = await import("../extensions/omp-swarm/ui.ts");
 		const { SwarmStore } = await import(STATE);

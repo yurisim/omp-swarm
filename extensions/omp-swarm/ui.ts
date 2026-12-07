@@ -1377,6 +1377,8 @@ const LANE_LINE = 18;
 const LANE_LINE_GAP = 13;
 const MIN_SPAN = .53;
 const LANE_LABEL_OUT = BRANCH_R + 9;
+const MEMBER_LABEL_GAP = 9;
+const MEMBER_LABEL_HALF = 13;
 const BOUNDS_PAD = 24;
 function clip(text, length) {
 	return text.length <= length ? text : Array.from(text).slice(0, length - 1).join('') + '…';
@@ -1543,16 +1545,20 @@ function layoutConstellation(frame) {
 	for (const [id, point] of points) {
 		extend(point.x, point.y, point.r + 5, point.r + 5);
 		if (point.depth > 0) {
-			const p = outwardLabel(point);
-			const anchor = p['text-anchor'];
+			const member = people.get(id);
 			// Budget the mention prefix separately from the clipped name.
 			let width = 0;
-			for (const char of mention(clip(people.get(id).name, 22))) {
+			for (const char of mention(clip(member.name, 22))) {
 				width += /[@\p{Lu}]/u.test(char) ? 11.5 : 7.5;
 			}
-			const halfWidth = width / 2;
-			const shift = anchor === 'start' ? halfWidth : anchor === 'end' ? -halfWidth : 0;
-			extend(p.x + shift, p.y, halfWidth, 20);
+			if (member.description && member.description !== member.name) {
+				width = Math.max(width, clip(member.description, 26).length * 5.5);
+			}
+			// The label runs along the star's ray, from just outside the star.
+			const cos = Math.cos(point.angle), sin = Math.sin(point.angle);
+			for (const reach of [point.r + MEMBER_LABEL_GAP, point.r + MEMBER_LABEL_GAP + width]) {
+				extend(point.x + cos * reach, point.y + sin * reach, MEMBER_LABEL_HALF, MEMBER_LABEL_HALF);
+			}
 		}
 	}
 	for (const { from, to, count } of pairs.values()) {
@@ -1699,10 +1705,13 @@ function selectGraph(kind, id) {
 	renderGraph();
 }
 function outwardLabel(point) {
-	const cos = Math.cos(point.angle);
-	const offset = point.r + 9;
-	return { x: point.x + cos * offset, y: point.y + Math.sin(point.angle) * offset,
-		'text-anchor': cos > .25 ? 'start' : cos < -.25 ? 'end' : 'middle', 'dominant-baseline': 'central' };
+	// Run along the ray away from the hub; flip the left half so text stays upright.
+	const flip = Math.cos(point.angle) < 0;
+	const offset = point.r + MEMBER_LABEL_GAP;
+	const deg = point.angle * 180 / Math.PI + (flip ? 180 : 0);
+	return { x: point.x + (flip ? -offset : offset), y: point.y,
+		'text-anchor': flip ? 'end' : 'start', 'dominant-baseline': 'central',
+		transform: 'rotate(' + deg + ' ' + point.x + ' ' + point.y + ')' };
 }
 function starGlyph(x, y, status) {
 	return svg('text', { class: 'star-glyph', x, y, 'data-status': status,
@@ -1827,9 +1836,8 @@ function drawConstellation(frame, layout, messages) {
 			starGlyph(x, y, shown));
 		if (depth > 0) {
 			const position = outwardLabel(point);
-			if (description && position['text-anchor'] === 'middle' && y < 0) position.y -= 12;
-			group.append(svg('text', { class: 'member-label', ...position }, clip(name, 22)));
-			if (description) group.append(svg('text', { class: 'member-desc', ...position, y: position.y + 12 }, clip(description, 26)));
+			group.append(svg('text', { class: 'member-label', ...position, y: description ? position.y - 6 : position.y }, clip(name, 22)));
+			if (description) group.append(svg('text', { class: 'member-desc', ...position, y: position.y + 6 }, clip(description, 26)));
 		}
 		const key = 'member:' + member.id;
 		graphChoice(group, key, title, selection?.kind === 'member' && selection.id === member.id, () => selectGraph('member', member.id));

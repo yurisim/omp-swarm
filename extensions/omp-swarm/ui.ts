@@ -386,9 +386,7 @@ pre { margin-block: .45rem 0; padding: .55rem; background: var(--dusk); border: 
 #graph-svg.panning, #graph-svg.panning * { cursor: grabbing; }
 .zoom-controls { position: absolute; inset-block-start: .5rem; inset-inline-end: .5rem; display: flex; gap: .25rem; }
 .zoom-controls button { background: var(--surface); }
-.constellation-ring, .tree-edge { fill: none; vector-effect: non-scaling-stroke; pointer-events: none; }
-.constellation-ring { stroke: var(--border); stroke-width: 1; }
-.tree-edge { stroke: var(--border-strong); stroke-width: 1; }
+.tree-edge { fill: none; stroke: var(--border-strong); stroke-width: 1; vector-effect: non-scaling-stroke; pointer-events: none; }
 .lane-node, .member-node, .message-edge { cursor: pointer; }
 .lane-star, .member-star, .star-glyph { color: var(--muted); }
 :is(.lane-star, .member-star, .star-glyph):is([data-status="active"], [data-status="done"]) { color: var(--ok); }
@@ -482,7 +480,7 @@ main.shell:has(> #panel-Graph:not([hidden])) { max-inline-size: none; margin-inl
 	progress::-webkit-progress-value { background: Highlight; }
 	progress::-moz-progress-bar { background: Highlight; }
 	.lane-star, .member-star { fill: Canvas; stroke: CanvasText; }
-	.constellation-ring, .tree-edge { stroke: CanvasText; }
+	.tree-edge { stroke: CanvasText; }
 	.star-glyph, .lane-label, .member-label, .member-desc { fill: CanvasText; }
 	.lane-label { stroke: Canvas; }
 	.edge-line { stroke: CanvasText; }
@@ -1365,18 +1363,39 @@ const HUB_R = 26;
 const COORD_R = 14;
 const BRANCH_R = 15;
 const MEMBER_R = 11;
-const RING_1 = 132;
-const MIN_ARC = 74;
 const TAU = 2 * Math.PI;
 const NORTH = -Math.PI / 2;
-const SUB_REACH = 72;
+const RING_IN = 84;
+const RING_GAP = 80;
+const SUB_REACH = 66;
 const SUB_CONE = TAU / 3;
-const LANE_LABEL_W = 190;
-const LEVEL_GAP = 76;
+const MIN_ARC = 74;
+const STAGGER_ARC = 37;
+const STAGGER_OUT = 52;
+const LANE_LABEL_W = 124;
+const LANE_LINE = 18;
+const LANE_LINE_GAP = 13;
+const MIN_SPAN = .53;
 const LANE_LABEL_OUT = BRANCH_R + 9;
 const BOUNDS_PAD = 24;
 function clip(text, length) {
 	return text.length <= length ? text : Array.from(text).slice(0, length - 1).join('') + '…';
+}
+// One or two title lines; the count closes the last line.
+function wrapLaneTitle(title, count) {
+	const full = count ? title + ' · ' + count : title;
+	if (full.length <= LANE_LINE) return [full];
+	let end = 0;
+	for (const word of title.matchAll(/\S+/g)) {
+		const wordEnd = word.index + word[0].length;
+		if (wordEnd > LANE_LINE) break;
+		end = wordEnd;
+	}
+	const lineOne = end ? title.slice(0, end) : Array.from(title).slice(0, LANE_LINE).join('');
+	const rest = title.slice(lineOne.length).trim();
+	if (!rest) return count ? [lineOne, count] : [lineOne];
+	const suffix = count ? ' · ' + count : '';
+	return [lineOne, clip(rest, LANE_LINE - suffix.length) + suffix];
 }
 function isPeerMessage(message, coordinator) {
 	return message.from !== coordinator && message.to !== coordinator && message.from !== message.to;
@@ -1441,52 +1460,53 @@ function layoutConstellation(frame) {
 		points.set(coordinators[i].id, { x: 46 * Math.cos(angle), y: 46 * Math.sin(angle), r: COORD_R, depth: 1, angle });
 	}
 	const branches = lanes.slice(1);
-	let units = 0;
-	for (const branch of branches) units += Math.max(1, branch.members.length);
-	const unit = TAU / units;
-	let start = NORTH;
-	for (const branch of branches) {
-		if (branches.length === 1) {
-			branch.angle = NORTH;
-		} else {
-			const span = Math.max(1, branch.members.length) * unit;
-			branch.angle = start + span / 2;
-			start += span;
+	const m = branches.length;
+	const minSpan = Math.min(MIN_SPAN, .8 * TAU / Math.max(1, m));
+	const inner = Math.max(RING_IN, LANE_LABEL_W / 2 / Math.tan(minSpan) - LANE_LABEL_OUT);
+	const outer = inner + RING_GAP;
+	// With an odd count the last two waves share the outer ring, so their sectors must fit a label there.
+	const pairFloor = Math.max(minSpan, 2 * Math.atan(LANE_LABEL_W / 2 / (outer + LANE_LABEL_OUT)) + .02);
+	const oddPair = m > 1 && m % 2 === 1;
+	const floors = branches.map((_, i) => oddPair && i >= m - 2 ? pairFloor : minSpan);
+	const needs = branches.map(branch => {
+		const n = branch.members.length;
+		return n >= 3 ? (n + 1) * STAGGER_ARC : Math.max(1, n) * MIN_ARC;
+	});
+	const total = orbit => needs.reduce((sum, need, i) => sum + Math.max(floors[i], need / orbit), 0);
+	let orbit = Math.max(outer + SUB_REACH, Math.max(0, ...needs) / SUB_CONE);
+	if (m && total(orbit) > TAU) {
+		let lo = orbit, hi = orbit * 2;
+		while (total(hi) > TAU) lo = hi, hi *= 2;
+		for (let iter = 0; iter < 50; iter++) {
+			const mid = (lo + hi) / 2;
+			if (total(mid) > TAU) lo = mid;
+			else hi = mid;
 		}
+		orbit = hi;
 	}
-
-	function gap(list) {
-		let min = TAU;
-		if (list.length < 2) return min;
-		for (let i = 0; i < list.length; i++) {
-			const sweep = list[(i + 1) % list.length].angle - list[i].angle;
-			min = Math.min(min, (sweep % TAU + TAU) % TAU);
-		}
-		return min;
-	}
-	const flat = Math.max(RING_1, LANE_LABEL_W / gap(branches) - LANE_LABEL_OUT);
-	const even = branches.filter((_, i) => i % 2 === 0);
-	const odd = branches.filter((_, i) => i % 2 === 1);
-	const inner = Math.max(RING_1, LANE_LABEL_W / gap(even) - LANE_LABEL_OUT,
-		LANE_LABEL_W / gap(odd) - LANE_LABEL_OUT - LEVEL_GAP);
-	const zigzag = flat > inner + LEVEL_GAP;
-	const ring1 = !branches.length || zigzag ? 0 : flat;
+	const spans = needs.map((need, i) => Math.max(floors[i], need / orbit));
+	const scale = m ? TAU / spans.reduce((sum, span) => sum + span, 0) : 1;
 	const treeEdges = [];
-	for (let i = 0; i < branches.length; i++) {
+	let start = NORTH;
+	for (let i = 0; i < m; i++) {
 		const branch = branches[i];
 		const n = branch.members.length;
-		branch.radius = zigzag ? inner + (i % 2) * LEVEL_GAP : flat;
+		const span = spans[i] * scale;
+		branch.angle = m === 1 ? NORTH : start + span / 2;
+		start += span;
+		branch.radius = i % 2 || (oddPair && i === m - 1) ? outer : inner;
 		branch.x = branch.radius * Math.cos(branch.angle);
 		branch.y = branch.radius * Math.sin(branch.angle);
 		branch.r = BRANCH_R;
 		branch.depth = 1;
 		treeEdges.push('M 0 0 L ' + branch.x + ' ' + branch.y);
 		if (!n) continue;
-		const step = Math.min(unit, SUB_CONE / n);
-		const orbit = Math.max(branch.radius + SUB_REACH, MIN_ARC / step);
+		const stagger = n >= 3;
+		const step = Math.min(span / (stagger ? n + 1 : n), SUB_CONE / n);
 		for (let k = 0; k < n; k++) {
 			const angle = branch.angle + (k + .5 - n / 2) * step;
-			const x = orbit * Math.cos(angle), y = orbit * Math.sin(angle);
+			const radius = orbit + (stagger && k % 2 ? STAGGER_OUT : 0);
+			const x = radius * Math.cos(angle), y = radius * Math.sin(angle);
 			points.set(branch.members[k].id, { x, y, r: MEMBER_R, depth: 2, angle });
 			treeEdges.push('M ' + branch.x + ' ' + branch.y + ' L ' + x + ' ' + y);
 		}
@@ -1513,9 +1533,12 @@ function layoutConstellation(frame) {
 	extend(0, HUB_R + 16, 60, 10);
 	for (const branch of branches) {
 		extend(branch.x, branch.y, BRANCH_R + 5, BRANCH_R + 5);
-		const p = outwardLabel(branch);
-		const c = Math.abs(Math.cos(branch.angle)), s = Math.abs(Math.sin(branch.angle));
-		extend(p.x, p.y, LANE_LABEL_W / 2 * s + 8 * c, LANE_LABEL_W / 2 * c + 8 * s);
+		// Both title lines run along the tangent, at the near and far anchors.
+		const cos = Math.cos(branch.angle), sin = Math.sin(branch.angle);
+		const c = Math.abs(cos), s = Math.abs(sin);
+		for (const out of [LANE_LABEL_OUT, LANE_LABEL_OUT + LANE_LINE_GAP]) {
+			extend(branch.x + cos * out, branch.y + sin * out, LANE_LABEL_W / 2 * s + 8 * c, LANE_LABEL_W / 2 * c + 8 * s);
+		}
 	}
 	for (const [id, point] of points) {
 		extend(point.x, point.y, point.r + 5, point.r + 5);
@@ -1546,7 +1569,7 @@ function layoutConstellation(frame) {
 	}
 	const bounds = { x: minX - BOUNDS_PAD, y: minY - BOUNDS_PAD,
 		width: maxX - minX + 2 * BOUNDS_PAD, height: maxY - minY + 2 * BOUNDS_PAD };
-	return { lanes, branches, points, people, coordinator, ring1, treeEdges, bounds, routes };
+	return { lanes, branches, points, people, coordinator, treeEdges, bounds, routes };
 }
 function constellationEdgePath(from, to, pairIndex, pairCount) {
 	// The hub is painted over the arrows, so use its visible rim for the member at its center.
@@ -1694,7 +1717,7 @@ function mentionScope(layout) {
 	}
 }
 function drawConstellation(frame, layout, messages) {
-	const { lanes, points, people, coordinator, ring1, treeEdges, bounds, routes } = layout;
+	const { lanes, points, people, coordinator, treeEdges, bounds, routes } = layout;
 	const root = byId('graph-svg');
 	const requestedKey = pendingGraphFocusKey;
 	pendingGraphFocusKey = undefined;
@@ -1707,8 +1730,6 @@ function drawConstellation(frame, layout, messages) {
 	marker.append(svg('path', { class: 'marker-arrow', d: 'M0 0 L10 5 L0 10 Z',
 		fill: 'color-mix(in oklab, var(--brand-cyan) 65%, var(--muted))' }));
 	defs.append(marker);
-	const rings = svg('g', { class: 'constellation-rings', 'aria-hidden': 'true' });
-	if (ring1 > 0) rings.append(svg('circle', { class: 'constellation-ring', cx: 0, cy: 0, r: ring1 }));
 	const tree = svg('g', { class: 'constellation-tree', 'aria-hidden': 'true' });
 	for (const d of treeEdges) tree.append(svg('path', { class: 'tree-edge', d }));
 	const regions = svg('g', {});
@@ -1722,14 +1743,6 @@ function drawConstellation(frame, layout, messages) {
 		const hub = lane.id === 'coordinator';
 		const status = hub ? people.get(coordinator).status : lane.status;
 		const count = lane.totalCount > 0 ? lane.doneCount + '/' + lane.totalCount : '';
-		const text = [clip(lane.title, 22), count].filter(Boolean).join(' · ');
-		const position = hub ? { x, y: HUB_R + 16, 'text-anchor': 'middle' } : outwardLabel(lane);
-		if (!hub) {
-			// Put the horizontal extent of the label along the wave orbit.
-			const tangent = (lane.angle * 180 / Math.PI + 180) % 180 - 90;
-			position['text-anchor'] = 'middle';
-			position.transform = 'rotate(' + tangent + ' ' + position.x + ' ' + position.y + ')';
-		}
 		const region = svg('g', { class: 'lane-node' });
 		region.append(
 			svg('title', {}, lane.title),
@@ -1737,11 +1750,26 @@ function drawConstellation(frame, layout, messages) {
 			svg('circle', { class: hub ? 'lane-star lane-coord' : 'lane-star', cx: x, cy: y, r, 'data-status': status }));
 		// The coordinator member supplies the hub's centered glyph.
 		if (!hub) region.append(starGlyph(x, y, status));
-		region.append(svg('text', { class: 'lane-label', ...position }, hub ? lane.title : text));
+		if (hub) {
+			region.append(svg('text', { class: 'lane-label', x, y: HUB_R + 16, 'text-anchor': 'middle', 'dominant-baseline': 'central' }, lane.title));
+		} else {
+			// Put the horizontal extent of each line along the wave orbit; line one sits above line two on screen.
+			const tangent = (lane.angle * 180 / Math.PI + 180) % 180 - 90;
+			const turn = tangent * Math.PI / 180;
+			const cos = Math.cos(lane.angle), sin = Math.sin(lane.angle);
+			const [near, far] = [LANE_LABEL_OUT, LANE_LABEL_OUT + LANE_LINE_GAP].map(out => ({ x: x + cos * out, y: y + sin * out }));
+			const lines = wrapLaneTitle(lane.title, count);
+			// Line one takes whichever anchor lies further along the rotated text's up vector (sin t, -cos t).
+			const anchors = lines.length === 2 && cos * Math.sin(turn) - sin * Math.cos(turn) > 0 ? [far, near] : [near, far];
+			lines.forEach((line, i) => {
+				const at = anchors[i];
+				region.append(svg('text', { class: 'lane-label', x: at.x, y: at.y, 'text-anchor': 'middle', 'dominant-baseline': 'central',
+					transform: 'rotate(' + tangent + ' ' + at.x + ' ' + at.y + ')' }, line));
+			});
+		}
 		const key = 'lane:' + lane.id;
 		const memberCount = lane.members.length;
-		const name = [hub ? lane.title : text, text.startsWith(lane.title) || hub ? '' : lane.title,
-			label(status), memberCount + (memberCount === 1 ? ' member' : ' members')].filter(Boolean).join(' · ');
+		const name = [lane.title, hub ? '' : count, label(status), memberCount + (memberCount === 1 ? ' member' : ' members')].filter(Boolean).join(' · ');
 		graphChoice(region, key, name, selection?.kind === 'lane' && selection.id === lane.id, () => selectGraph('lane', lane.id));
 		if (oldKey === key) focusTarget = region;
 		regions.append(region);
@@ -1808,7 +1836,7 @@ function drawConstellation(frame, layout, messages) {
 		if (oldKey === key) focusTarget = group;
 		nodes.append(group);
 	}
-	root.replaceChildren(defs, rings, tree, edgeTargets, arrows, regions, nodes);
+	root.replaceChildren(defs, tree, edgeTargets, arrows, regions, nodes);
 	if (focusTarget) {
 		// Restoring existing focus on a live redraw must not undo a manual pan.
 		restoringGraphFocus = !requestedKey;

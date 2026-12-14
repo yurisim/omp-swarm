@@ -133,6 +133,26 @@ describe("SwarmStore", () => {
 		expect(snap.threads).toHaveLength(0);
 	});
 
+	test("setMemberModel replaces the empty placeholder and ignores empty, missing-member and unresolved updates", async () => {
+		const { SwarmStore } = await import(STATE);
+		const store = new SwarmStore();
+		store.registerMember(COORD);
+		store.recordTaskBatch("Batch", [{ name: "S1", agent: "synth" }]);
+		const model = () => (store.getSnapshot() as SwarmSnapshot).members.find(m => m.id === "S1")?.model;
+		expect(model()).toBe("");
+
+		store.setMemberModel("S1", "gpt-x");
+		expect(model()).toBe("gpt-x");
+		store.setMemberModel("S1", "");
+		expect(model()).toBe("gpt-x");
+		store.setMemberModel("Ghost", "gpt-y");
+		expect((store.getSnapshot() as SwarmSnapshot).members.some(m => m.id === "Ghost")).toBe(false);
+
+		// A session start whose model is not resolved yet keeps the known model.
+		store.registerMember({ id: "S1", name: "S1", role: "synth", kind: "sub" });
+		expect(model()).toBe("gpt-x");
+	});
+
 	test.each([
 		["noteActivity", "done"],
 		["registerMember", "blocked"],
@@ -926,6 +946,59 @@ describe("ompSwarmExtension", () => {
 			expect((await fetch(`${onDemand}/api/state`)).status).toBe(200);
 			await main.command!.handler("stop", main.ctx);
 			await expect(fetch(`${onDemand}/api/state`)).rejects.toThrow();
+		} finally {
+			await main.command?.handler("stop", main.ctx);
+		}
+	});
+
+	test("ompSwarmExtension shows the fallback model instead of a placeholder and logs the switch once", async () => {
+		const { bind, state, urlFromNotes } = await bindSessions();
+		const main = bind("main", "main");
+		const child = bind("sub", "F1");
+		let live: { id: string } | null = null;
+		child.ctx.models = { current: () => live };
+		try {
+			await main.command!.handler("reset", main.ctx);
+			await main.emit("session_start", {});
+			await main.emit("tool_call", { toolName: "task", toolCallId: "spawn-F1", input: { tasks: [{ name: "F1", agent: "synth" }] } });
+			await child.emit("session_start", {});
+			await main.command!.handler("", main.ctx);
+			const url = urlFromNotes();
+			expect(url).toBeDefined();
+			const member = async () => (await state(url!)).members.find(m => m.id === "F1");
+			const fallbacks = async () => (await state(url!)).messages.filter(m => m.text.startsWith("Model fallback:"));
+
+			// Unresolved model is hidden, never the word "unknown".
+			expect((await member())?.model).toBe("");
+
+			// A late-resolved model is picked up on the next activity, without a feed entry.
+			live = { id: "claude-a" };
+			await child.emit("tool_call", { toolName: "read", toolCallId: "r1", input: { path: "x" } });
+			expect((await member())?.model).toBe("claude-a");
+			expect(await fallbacks()).toHaveLength(0);
+
+			// Host still reports the old model when the event fires: label comes from `to`, bare id.
+			await child.emit("retry_fallback_applied", {
+				from: "anthropic/claude-a:high", to: "openai/gpt-b:low", role: "task",
+				reason: "Request failed:\n  overloaded_error 503",
+			});
+			expect((await member())?.model).toBe("gpt-b");
+			const logged = await fallbacks();
+			expect(logged).toHaveLength(1);
+			expect(logged[0].from).toBe("F1");
+			expect(logged[0].tag).toBe("info");
+			expect(logged[0].text).toBe("Model fallback: anthropic/claude-a:high → openai/gpt-b:low (Request failed: overloaded_error 503)");
+
+			// Once the host has switched, the live id wins and no second entry is added.
+			live = { id: "gpt-b-live" };
+			await child.emit("retry_fallback_succeeded", { model: "openai/gpt-b", role: "task" });
+			expect((await member())?.model).toBe("gpt-b-live");
+
+			// Malformed payload: passive, no entry, label unchanged.
+			const results = await child.emit("retry_fallback_applied", { from: 1, to: null });
+			expect(results.every(r => r === undefined)).toBe(true);
+			expect((await member())?.model).toBe("gpt-b-live");
+			expect(await fallbacks()).toHaveLength(1);
 		} finally {
 			await main.command?.handler("stop", main.ctx);
 		}

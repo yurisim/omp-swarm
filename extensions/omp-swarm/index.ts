@@ -130,6 +130,18 @@ function readText(content: unknown): string | undefined {
 	return text;
 }
 
+function bareModelId(selector: unknown): string | undefined {
+	if (typeof selector !== "string" || !selector) return undefined;
+	const path = selector.replace(/:(off|minimal|low|medium|high|xhigh|max|persistent|auto|inherit)$/, "");
+	return path.slice(path.indexOf("/") + 1) || undefined;
+}
+
+function refreshModel(ctx: ExtensionContext, fallback?: string): void {
+	if (!ctx.agent) return;
+	const model = ctx.models?.current()?.id || fallback;
+	if (model) store.setMemberModel(ctx.agent.id, model);
+}
+
 function readPlanTasks(content: unknown): Record<string, string> | undefined {
 	if (typeof content !== "string") return undefined;
 	let inWaves = false;
@@ -334,7 +346,7 @@ export default function ompSwarmExtension(
 			name: agent.kind === "main" ? COORDINATOR : agent.id,
 			role: agent.kind === "main" ? "Coordinator" : agent.name,
 			kind: agent.kind,
-			model: ctx.models?.current()?.id ?? "unknown",
+			model: ctx.models?.current()?.id || undefined,
 		});
 	});
 
@@ -360,6 +372,7 @@ export default function ompSwarmExtension(
 	});
 
 	observe("tool_call", (event, ctx) => {
+		refreshModel(ctx);
 		if (ctx.agent) store.noteActivity(ctx.agent.id);
 		if (event.toolName === "ask" && typeof event.toolCallId === "string") store.pauseStalls(`tool:${event.toolCallId}`, ctx.agent?.id ?? COORDINATOR);
 		if (event.toolName !== "task" && event.toolName !== "write") return;
@@ -394,6 +407,7 @@ export default function ompSwarmExtension(
 	});
 
 	observe("tool_result", (event, ctx) => {
+		refreshModel(ctx);
 		if (ctx.agent) store.noteActivity(ctx.agent.id);
 		if (typeof event.toolCallId === "string") store.resumeStalls(`tool:${event.toolCallId}`);
 		const text = readText(event.content);
@@ -412,7 +426,25 @@ export default function ompSwarmExtension(
 		}
 	});
 
+	observe("retry_fallback_applied", (event, ctx) => {
+		if (!ctx.agent) return;
+		const live = ctx.models?.current()?.id;
+		const fromId = bareModelId(event.from);
+		const toId = bareModelId(event.to);
+		const model = live && live !== fromId ? live : toId ?? live;
+		if (model) store.setMemberModel(ctx.agent.id, model);
+
+		const { from, to, reason } = event;
+		if (typeof from !== "string" || !from || typeof to !== "string" || !to) return;
+		const collapsed = typeof reason === "string" ? reason.replace(/\s+/g, " ").trim() : "";
+		const text = `Model fallback: ${from} → ${to}` + (collapsed ? ` (${collapsed.slice(0, 160)})` : "");
+		store.recordFeedNote(ctx.agent.id, COORDINATOR, text);
+	});
+
+	observe("retry_fallback_succeeded", (event, ctx) => refreshModel(ctx, bareModelId(event.model)));
+
 	observe("agent_end", (event, ctx) => {
+		refreshModel(ctx);
 		const agent = ctx.agent;
 		const messages = event.messages;
 		if (agent) store.resumeStallsFor(agent.id);

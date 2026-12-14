@@ -259,6 +259,14 @@ export class SwarmStore implements SwarmStoreLike {
 		this.publish();
 	}
 
+	setMemberModel(id: string, model: string): void {
+		if (model === "") return;
+		const member = this.members.get(id)?.member;
+		if (!member || member.model === model) return;
+		member.model = model;
+		this.publish();
+	}
+
 	recordTaskBatch(batchTitle: string, tasks: Array<{ name?: string; agent?: string; task?: string; description?: string }>): string {
 		const existingTitles = new Set(Array.from(this.threads.values(), entry => entry.title));
 		let title = batchTitle;
@@ -315,6 +323,11 @@ export class SwarmStore implements SwarmStoreLike {
 		const message = this.appendMessage(from, to, text, tag, jsonPayload);
 		this.publish();
 		return message;
+	}
+
+	recordFeedNote(from: string, to: string, text: string): void {
+		this.appendMessage(from, to, text, "info", null, { feedOnly: true });
+		this.publish();
 	}
 
 	noteActivity(memberId: string): void {
@@ -409,7 +422,7 @@ export class SwarmStore implements SwarmStoreLike {
 			const stall = this.stalls.get(id);
 			if (stall && stall.lastSeq === lastSeq && (stall.alerts >= 3 || now - stall.lastAlertAt < this.stallThresholdMs)) continue;
 			const reason = edit ? `has not answered owner edit #${edit.seq}` : "has not sent an update";
-			const message = this.appendMessage("monitor", this.mainId, `@${id} ${reason} (last #${lastSeq}).`, "stall", null, now, id);
+			const message = this.appendMessage("monitor", this.mainId, `@${id} ${reason} (last #${lastSeq}).`, "stall", null, { timestamp: now, subjectId: id });
 			this.stalls.set(id, {
 				lastSeq, alerts: stall?.lastSeq === lastSeq ? stall.alerts + 1 : 1, lastAlertAt: now,
 				message, ownerEditSeq: edit?.seq ?? null,
@@ -563,7 +576,7 @@ export class SwarmStore implements SwarmStoreLike {
 		this.publish();
 	}
 
-	private addMember(id: string, name: string, role: string, kind: "main" | "sub", startedAt: number, model = "unknown"): MemberEntry {
+	private addMember(id: string, name: string, role: string, kind: "main" | "sub", startedAt: number, model = ""): MemberEntry {
 		const entry: MemberEntry = {
 			member: {
 				id, name, role, kind, model, status: kind === "main" ? "active" : "working", threadId: null,
@@ -584,7 +597,10 @@ export class SwarmStore implements SwarmStoreLike {
 		if (threadId !== null) this.threads.get(threadId)?.memberIds.add(member.id);
 	}
 
-	private appendMessage(from: string, to: string, text: string, tag: MessageTag, payload: Record<string, unknown> | null, timestamp = Date.now(), subjectId?: string): SwarmMessage {
+	private appendMessage(
+		from: string, to: string, text: string, tag: MessageTag, payload: Record<string, unknown> | null,
+		{ timestamp = Date.now(), subjectId, feedOnly }: { timestamp?: number; subjectId?: string; feedOnly?: boolean } = {},
+	): SwarmMessage {
 		const sender = this.members.get(from);
 		const recipient = this.members.get(to);
 		const frames = parseScreenshots(text);
@@ -602,7 +618,7 @@ export class SwarmStore implements SwarmStoreLike {
 			this.reel.push({ ...frame, seq: message.seq, from, timestamp });
 			if (this.reel.length > 24) this.reel.shift();
 		}
-		if (tag === "stall") return message;
+		if (tag === "stall" || feedOnly) return message;
 		if (sender) {
 			if (sender.member.kind === "sub" && tag !== "done" && tag !== "blocked" && sender.member.status !== "working") {
 				sender.member.status = "working";

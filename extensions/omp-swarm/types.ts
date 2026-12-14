@@ -164,6 +164,8 @@ export type ExtensionEventName =
 	| "plan_review_resolved"
 	| "tool_call"
 	| "tool_result"
+	| "retry_fallback_applied"
+	| "retry_fallback_succeeded"
 	| "agent_end"
 	| "session_shutdown";
 

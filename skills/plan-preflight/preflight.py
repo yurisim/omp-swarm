@@ -234,7 +234,9 @@ def references(root: Path, ident: str) -> set[str]:
 
 
 def check_slices(slices: list[tuple[dict[str, Any], int]], root: Path) -> list[dict[str, Any]]:
+    internal_url = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
     new_paths: set[str] = set()
+    owners: dict[str, dict[str, int]] = {}
     accounted: set[Path] = set()
     resolved: dict[str, Path] = {}
     file_text: dict[Path, str] = {}
@@ -247,12 +249,17 @@ def check_slices(slices: list[tuple[dict[str, Any], int]], root: Path) -> list[d
             resolved[value] = resolve_path(root, value)
         return resolved[value]
 
-    for spec, _ in slices:
-        for _, is_new, path in path_entries(spec):
+    for spec, line in slices:
+        for field, is_new, path in path_entries(spec):
+            if field == "reads" and internal_url.match(path):
+                continue
             if is_new:
                 new_paths.add(path)
-            else:
-                accounted.add(resolve(path))
+            accounted.add(resolve(path))
+            if field == "owns":
+                if path not in owners:
+                    owners[path] = {}
+                owners[path][spec["id"]] = line
         for test in spec["tests"]:
             accounted.add(resolve(normalize_path(test.split("::", 1)[0])[1]))
 
@@ -260,12 +267,24 @@ def check_slices(slices: list[tuple[dict[str, Any], int]], root: Path) -> list[d
         sid = spec["id"]
         symbol_diagnostics: list[dict[str, Any]] = []
         caller_diagnostics: list[dict[str, Any]] = []
+        checked_new_reads: set[str] = set()
         for field, is_new, path in path_entries(spec):
+            if field == "reads" and internal_url.match(path):
+                continue
             if not is_new and path not in new_paths and not resolve(path).exists():
                 diagnostics.append(diagnostic(
                     "PATH_MISSING", sid, line,
                     f"{field} path `{path}` does not exist (tag it [NEW] if the plan creates it)",
                 ))
+            if field == "reads" and path in new_paths and path in owners and path not in checked_new_reads:
+                checked_new_reads.add(path)
+                for owner_id, owner_line in owners[path].items():
+                    if owner_id != sid and owner_line >= line:
+                        diagnostics.append(diagnostic(
+                            "NEW_READ_ORDER", sid, line,
+                            f"reads `{path}`, which slice `{owner_id}` creates in the same or a later wave; "
+                            f"move `{sid}` to a later wave or create the file in wave 0",
+                        ))
         for symbol in spec["symbols"]:
             path_is_new, path = normalize_path(symbol["path"])
             name_is_new, name = strip_tag(symbol["name"])

@@ -46,11 +46,11 @@ class SessionMetricsTest(unittest.TestCase):
             f"{name}.jsonl", {"type": "session", "id": name, "timestamp": started, "cwd": "/work/Project"}, *records,
         )
 
-    def run_script(self, *args, root=None):
-        return subprocess.run(
-            [sys.executable, str(SCRIPT), "--sessions-root", str(self.root if root is None else root), "--json", *args],
-            capture_output=True, text=True, encoding="utf-8",
-        )
+    def run_script(self, *args, root=None, json_output=True):
+        command = [sys.executable, str(SCRIPT), "--sessions-root", str(self.root if root is None else root)]
+        if json_output:
+            command.append("--json")
+        return subprocess.run([*command, *args], capture_output=True, text=True, encoding="utf-8")
 
     def runs(self, *args):
         result = self.run_script(*args)
@@ -60,6 +60,44 @@ class SessionMetricsTest(unittest.TestCase):
     def test_session_without_synth_is_not_reported(self):
         self.session("ordinary", assistant(call("task", tasks=[{"name": "Scout"}])))
         self.assertEqual(self.runs(), [])
+
+    def test_copied_history_before_session_start_is_ignored(self):
+        copied = dict(assistant(SYNTH, cost=1.0), timestamp="2026-11-16T00:00:00Z")
+        current = dict(assistant(SYNTH, cost=0.5), timestamp="2026-11-17T02:00:00Z")
+        self.session("continued", copied, current)
+        self.session("copied-only", copied)
+
+        runs = self.runs()
+        self.assertEqual([run["session"] for run in runs], ["continued"])
+        run = runs[0]
+        self.assertEqual(run["synth_slices"], 1)
+        self.assertEqual(run["cost"]["main"], 0.5)
+        self.assertEqual(run["main_turns"], 1)
+
+    def test_plan_mode_turns_are_reported_separately(self):
+        self.session(
+            "run",
+            {"type": "mode_change", "mode": "plan"},
+            assistant(cost=2.0, output=5),
+            {"type": "mode_change", "mode": "none"},
+            assistant(SYNTH, cost=1.0, output=3),
+        )
+
+        run, = self.runs()
+        self.assertEqual(run.get("plan"), {"turns": 1, "cost": 2.0, "output_tokens": 5})
+        self.assertEqual(run["cost"]["main"], 1.0)
+        self.assertEqual(run["main_turns"], 1)
+        self.assertEqual(run["output_tokens"]["main"], 3)
+
+    def test_thin_client_fragment_messages_are_not_turns(self):
+        response = assistant(SYNTH, output=40, cost=0.03)
+        fragment = assistant(output=1, cost=0.0002)
+        response["message"]["api"] = fragment["message"]["api"] = "agy-thin-client-acp"
+        self.session("run", response, fragment, assistant(output=0, cost=0.01))
+
+        run, = self.runs()
+        self.assertEqual(run["main_turns"], 2)
+        self.assertAlmostEqual(run["cost"]["main"], 0.03 + 0.0002 + 0.01)
 
     def test_roles_include_nested_and_top_level_advisors(self):
         self.session(
@@ -97,6 +135,45 @@ class SessionMetricsTest(unittest.TestCase):
         run, = self.runs()
         self.assertEqual(run["lines"], {"main_code": 2, "main_docs": 5, "main_scratch": 1, "synth": 0, "other": 0})
 
+    def test_open_block_edit_lines_are_counted(self):
+        edit = "\n".join((
+            "@@:open src/x.py",
+            "@@:find", "old1", "old2",
+            "@@:rep", "new1", "new2", "new3",
+            "@@:find", "anchor",
+            "@@:after", "added",
+            "@@:open README.md",
+            "@@:find", "a",
+            "@@:before", "d1", "d2",
+            "@@:open local://p-plan.md",
+            "@@:find", "x",
+            "@@:repn", "y",
+        ))
+        self.session("run", assistant(SYNTH, call("edit", input=edit)))
+
+        run, = self.runs()
+        self.assertEqual(run["lines"], {"main_code": 4, "main_docs": 2, "main_scratch": 0, "synth": 0, "other": 0})
+
+    def test_shell_write_counts_only_repository_writes(self):
+        commands = (
+            "cat > src/a.py <<'EOF'\nx\nEOF",
+            "cat >> src/b.py <<'EOF'\ny\nEOF",
+            "sd 'a' 'b' src/a.ts",
+            "sed -i 's/a/b/' src/a.ts",
+            "echo hi | tee out.txt",
+            "bun test 2>&1 | tee local://x-integrate.txt",
+            "x | tee -a local://x.txt",
+            "cat >> local://x-checks.md <<'EOF'\nnote\nEOF",
+            "python - <<'EOF'\nprint(1)\nEOF",
+            "cat > \"$TMPD/check.mjs\" <<'EOF'\nx\nEOF",
+            "git commit -F - <<'EOF'\nmsg\nEOF",
+            "cat > /tmp/x.sh <<'EOF'\nx\nEOF",
+        )
+        self.session("run", assistant(SYNTH, *(call("bash", command=command) for command in commands)))
+
+        run, = self.runs()
+        self.assertEqual(run["main_shell_file_write_lines"], 9)
+
     def test_wait_outcomes(self):
         results = [
             {"type": "message", "message": {
@@ -108,6 +185,73 @@ class SessionMetricsTest(unittest.TestCase):
         self.session("run", assistant(SYNTH), *results)
         run, = self.runs()
         self.assertEqual(run["waits"], {"empty": 1, "completed": 1, "other": 1})
+
+    def test_fallback_results_are_counted_by_role(self):
+        synth = (
+            '<task-result id="S1" agent="synth" status="completed" '
+            'model="anthropic/claude-opus-5-5:medium" fallback="true" duration="1s">'
+        )
+        reviewer = (
+            '<task-result id="R1" agent="adversarial-reviewer-alt" status="completed" '
+            'model="anthropic/claude-opus-5-5:medium" fallback="true" duration="1s">'
+        )
+        wait_text = "\n".join((
+            synth,
+            '<task-result id="S2" agent="synth" status="completed" '
+            'model="openai-codex/gpt-6.2-sol:medium" duration="2s">',
+            '<task-result id="Scout1" agent="scout" status="completed" model="x/y" fallback="true" duration="1s">',
+        ))
+        self.session(
+            "run",
+            assistant(SYNTH),
+            {"type": "custom_message", "customType": "async-result", "content": synth},
+            {"type": "custom_message", "customType": "async-result", "content": [{
+                "type": "text",
+                "text": '<task-result id="S3" agent="synth" status="completed" model="x/y" fallback="true">',
+            }]},
+            {"type": "message", "message": {
+                "role": "toolResult", "toolName": "wait", "toolCallId": "wait-1",
+                "content": [{"type": "text", "text": wait_text}],
+            }},
+            {"type": "message", "message": {
+                "role": "toolResult", "toolName": "task", "toolCallId": "call-task",
+                "content": [{"type": "text", "text": reviewer}],
+            }},
+        )
+
+        run, = self.runs()
+        self.assertEqual(run.get("fallbacks"), {"synth": 2, "reviewer": 1, "other": 1})
+
+    def test_text_table_reports_plan_cost_and_fallback_totals(self):
+        later = "2026-11-17T02:00:00Z"
+        for name, started, cost, agent in (("first", START, 2.0, "synth"), ("second", later, 3.5, "scout")):
+            self.session(
+                name,
+                {"type": "mode_change", "mode": "plan"},
+                assistant(cost=cost),
+                {"type": "mode_change", "mode": "none"},
+                assistant(SYNTH),
+                {"type": "custom_message", "customType": "async-result",
+                 "content": f'<task-result id="{name}" agent="{agent}" fallback="true">'},
+                started=started,
+            )
+
+        result = self.run_script(json_output=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = result.stdout.splitlines()
+        self.assertEqual(len(lines), 4)
+        self.assertEqual(
+            lines[0],
+            "STARTED\tMAIN_TURNS\tSYNTH_SLICES\tTURNS/SLICE\tSYNTH_LINES\tEMPTY_WAITS\tCOMPLETED_WAITS\t"
+            "MAIN_COST\tPLAN_COST\tSYNTH_COST\tMAIN_COST_SHARE\tSHELL_WRITE_LINES\t"
+            "SLOW_FINDINGS\tALT_FINDINGS\tFALLBACKS\tSMALL",
+        )
+        columns = lines[0].split("\t")
+        rows = [dict(zip(columns, line.split("\t"))) for line in lines[1:]]
+        self.assertEqual(
+            [(row.get("STARTED"), row.get("PLAN_COST"), row.get("FALLBACKS")) for row in rows],
+            [(START, "2.00", "1"), (later, "3.50", "1"), ("TOTAL", "5.50", "2")],
+        )
 
     def test_since_is_inclusive_and_until_is_exclusive(self):
         until = "2026-11-21T15:00:00Z"

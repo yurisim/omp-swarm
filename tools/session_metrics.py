@@ -11,7 +11,12 @@ from typing import BinaryIO
 ROLES = ("main", "synth", "reviewer", "advisor", "other")
 REVIEW_VARIANTS = {"adversarial-reviewer": "slow", "adversarial-reviewer-alt": "alt"}
 EDIT_PATH = re.compile(r"^\[(.+)#[0-9A-Fa-f]{4}\]\s*$")
-SHELL_WRITE = re.compile(r"""cat\s*>|<<\s*['"]?EOF|open\([^)]*['"][wa]b?['"]|\.write_text\(|\btee\b""")
+SHELL_WRITE = re.compile(
+    r"""(?:cat\s*>>?(?!>)\s*|\btee\s+(?:-a\s+)?(?!-a(?:\s|$)))"""
+    r"""(?!["']?(?:local://|agent://|out://|/tmp/|/dev/null|\$))\S"""
+    r"""|\bsd\s+\S|\bsed\s+(?:-[A-Za-z]*i|--in-place)|open\([^)]*['"][wa]b?['"]|\.write_text\("""
+)
+FALLBACK_RESULT = re.compile(r'<task-result\b[^>]*\bid="([^"]+)"[^>]*\bagent="([^"]+)"[^>]*\bfallback="true"')
 REVIEW_FINDING = re.compile(r"^- (CRIT|WARN)")
 
 
@@ -61,14 +66,28 @@ def _added_lines(name: str, arguments: dict) -> Iterator[tuple[str, int]]:
     elif name == "edit":
         kind = None
         count = 0
+        open_format = adding = False
         for line in arguments.get("input", "").splitlines():
-            if line.startswith("+"):
-                count += 1
+            if line.startswith("@@:open "):
+                path = line[len("@@:open "):]
+                open_format, adding = True, False
+            elif open_format:
+                if line in ("@@:rep", "@@:repn", "@@:after", "@@:before"):
+                    adding = True
+                elif line == "@@:find":
+                    adding = False
+                elif adding:
+                    count += 1
+                continue
             elif match := EDIT_PATH.match(line):
-                if kind and kind != "plan":
-                    yield kind, count
-                kind = _path_kind(match[1])
-                count = 0
+                path = match[1]
+            else:
+                count += line.startswith("+")
+                continue
+            if kind and kind != "plan":
+                yield kind, count
+            kind = _path_kind(path)
+            count = 0
         if kind and kind != "plan":
             yield kind, count
 
@@ -143,24 +162,62 @@ def _collect_main(records: Iterator[dict], header: dict) -> tuple[dict, dict[str
         "cost": dict.fromkeys(ROLES, 0),
         "output_tokens": dict.fromkeys(ROLES, 0),
         "main_turns": 0, "synth_slices": 0,
+        "plan": {"turns": 0, "cost": 0, "output_tokens": 0},
+        "fallbacks": dict.fromkeys(("synth", "reviewer", "other"), 0),
         "lines": dict.fromkeys(("main_code", "main_docs", "main_scratch", "synth", "other"), 0),
         "waits": dict.fromkeys(("empty", "completed", "other"), 0),
         "main_shell_file_write_lines": 0,
         "review": {variant: dict.fromkeys(("runs", "crit", "warn", "cost"), 0) for variant in REVIEW_VARIANTS.values()},
     }
     agents = {}
+    fallback_ids = set()
+    in_plan = False
+    started = header["timestamp"]
     for record in records:
-        if record.get("type") != "message":
+        timestamp = record.get("timestamp")
+        if isinstance(timestamp, str) and timestamp < started:
+            continue
+        record_type = record.get("type")
+        if record_type == "mode_change":
+            in_plan = record.get("mode") == "plan"
+            continue
+
+        if record_type == "custom_message":
+            content = record.get("content", [])
+        elif record_type == "message" and record["message"].get("role") == "toolResult":
+            message = record["message"]
+            if message.get("toolName") == "wait":
+                run["waits"][_wait_kind(message)] += 1
+            content = message.get("content", [])
+        else:
+            content = None
+
+        if content is not None:
+            texts = (content,) if isinstance(content, str) else (item.get("text", "") for item in content)
+            for text in texts:
+                for match in FALLBACK_RESULT.finditer(text):
+                    task_id, agent = match.groups()
+                    if task_id in fallback_ids:
+                        continue
+                    fallback_ids.add(task_id)
+                    role = "reviewer" if agent.startswith("adversarial-reviewer") else (
+                        "synth" if agent == "synth" else "other"
+                    )
+                    run["fallbacks"][role] += 1
+
+        if record_type != "message" or record["message"].get("role") != "assistant":
             continue
         message = record["message"]
-        if message.get("role") == "toolResult" and message.get("toolName") == "wait":
-            run["waits"][_wait_kind(message)] += 1
-        if message.get("role") != "assistant":
-            continue
-        run["main_turns"] += 1
         cost, tokens = _usage(message)
-        run["cost"]["main"] += cost
-        run["output_tokens"]["main"] += tokens
+        is_turn = not (message.get("api") == "agy-thin-client-acp" and tokens <= 1)
+        if in_plan:
+            run["plan"]["turns"] += is_turn
+            run["plan"]["cost"] += cost
+            run["plan"]["output_tokens"] += tokens
+        else:
+            run["main_turns"] += is_turn
+            run["cost"]["main"] += cost
+            run["output_tokens"]["main"] += tokens
         for call in _calls(message):
             name, arguments = call["name"], call.get("arguments", {})
             if name == "task":
@@ -216,27 +273,29 @@ def collect(root: Path, since: str | None = None, until: str | None = None, proj
 
 
 def _text_row(started: str, metrics: tuple, small: str) -> str:
-    turns, slices, synth_lines, empty, completed, main, synth, cost, write_lines, slow, alt, _ = metrics
+    turns, slices, synth_lines, empty, completed, main, plan, synth, cost, write_lines, slow, alt, fallbacks, _ = metrics
     turns_per_slice = turns / slices if slices else 0
     main_share = main / cost if cost else 0
     return (
         f"{started}\t{turns}\t{slices}\t{turns_per_slice:.1f}\t{synth_lines}\t{empty}\t{completed}\t"
-        f"{main:.2f}\t{synth:.2f}\t{main_share:.1%}\t{write_lines}\t{slow}\t{alt}\t{small}"
+        f"{main:.2f}\t{plan:.2f}\t{synth:.2f}\t{main_share:.1%}\t{write_lines}\t{slow}\t{alt}\t{fallbacks}\t{small}"
     )
 
 
 def _print_text(runs: list[dict]) -> None:
     print(
         "STARTED\tMAIN_TURNS\tSYNTH_SLICES\tTURNS/SLICE\tSYNTH_LINES\tEMPTY_WAITS\tCOMPLETED_WAITS\t"
-        "MAIN_COST\tSYNTH_COST\tMAIN_COST_SHARE\tSHELL_WRITE_LINES\tSLOW_FINDINGS\tALT_FINDINGS\tSMALL"
+        "MAIN_COST\tPLAN_COST\tSYNTH_COST\tMAIN_COST_SHARE\tSHELL_WRITE_LINES\t"
+        "SLOW_FINDINGS\tALT_FINDINGS\tFALLBACKS\tSMALL"
     )
-    totals = (0,) * 12
+    totals = (0,) * 14
     for run in runs:
         slow, alt = run["review"]["slow"], run["review"]["alt"]
         metrics = (
             run["main_turns"], run["synth_slices"], run["lines"]["synth"], run["waits"]["empty"],
-            run["waits"]["completed"], run["cost"]["main"], run["cost"]["synth"], run["cost_total"],
-            run["main_shell_file_write_lines"], slow["crit"] + slow["warn"], alt["crit"] + alt["warn"], run["small_run"],
+            run["waits"]["completed"], run["cost"]["main"], run["plan"]["cost"], run["cost"]["synth"],
+            run["cost_total"], run["main_shell_file_write_lines"], slow["crit"] + slow["warn"],
+            alt["crit"] + alt["warn"], sum(run["fallbacks"].values()), run["small_run"],
         )
         print(_text_row(run["started"], metrics, "small" if run["small_run"] else "-"))
         totals = tuple(a + b for a, b in zip(totals, metrics))

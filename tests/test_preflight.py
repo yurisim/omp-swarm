@@ -24,6 +24,12 @@ def plan_text(slices, body=""):
     return f"# Plan\n\n## Context\n\n{body}\n\n## Parallel waves\n\n{waves}\n## Verification\n\nnone\n"
 
 
+def _two_wave_plan(first, second):
+    return plan_text([first]).replace(
+        "\n## Verification", f"{FENCE}json\n{json.dumps([second])}\n{FENCE}\n\n## Verification",
+    )
+
+
 class PreflightTest(unittest.TestCase):
     def setUp(self):
         self._repo = tempfile.TemporaryDirectory()
@@ -71,12 +77,55 @@ class PreflightTest(unittest.TestCase):
         self.assertIn("src/missing.ts", diag["detail"])
 
     def test_new_tag_exempts_paths_and_symbols(self):
-        specs = [
-            slice_spec("S1", owns=["[NEW] src/new.ts"], symbols=[{"path": "src/new.ts", "name": "[NEW] make", "signature": "make(): void", "contract": "c"}]),
-            slice_spec("S2", owns=["src/a.ts"], reads=["src/new.ts"]),
-        ]
-        code, report = self.run_preflight(plan_text(specs))
+        owner = slice_spec(
+            "S1", owns=["[NEW] src/new.ts"],
+            symbols=[{"path": "src/new.ts", "name": "[NEW] make", "signature": "make(): void", "contract": "c"}],
+        )
+        reader = slice_spec("S2", owns=["src/a.ts"], reads=["src/new.ts"])
+        code, report = self.run_preflight(_two_wave_plan(owner, reader))
         self.assertEqual((code, report["diagnostics"]), (0, []))
+
+    def test_internal_url_in_reads_is_skipped(self):
+        with self.subTest(field="reads"):
+            spec = slice_spec(owns=["src/a.ts"], reads=["local://x-plan.md", "skill://plan-preflight"])
+            code, report = self.run_preflight(plan_text([spec]))
+            self.assertEqual((code, report["diagnostics"]), (0, []))
+        with self.subTest(field="owns"):
+            code, report = self.run_preflight(plan_text([slice_spec(owns=["local://x.md"])]))
+            self.assertEqual((code, self.codes(report)), (1, ["PATH_MISSING"]))
+
+    def test_new_read_created_by_same_or_later_wave_fails(self):
+        owner = slice_spec("S1", owns=["[NEW] src/new.ts"])
+        reader = slice_spec("S2", owns=["src/a.ts"], reads=["[NEW] src/new.ts"])
+        untagged_reader = slice_spec("S2", owns=["src/a.ts"], reads=["src/new.ts"])
+        cases = (
+            ("same wave", plan_text([owner, reader])),
+            ("same wave, untagged read", plan_text([owner, untagged_reader])),
+            ("later wave", _two_wave_plan(reader, owner)),
+        )
+        for order, plan in cases:
+            with self.subTest(order=order):
+                code, report = self.run_preflight(plan)
+                self.assertEqual((code, self.codes(report)), (1, ["NEW_READ_ORDER"]))
+                diag = report["diagnostics"][0]
+                self.assertEqual(diag.get("slice"), "S2")
+                detail = diag.get("detail", "")
+                self.assertIn("S1", detail)
+                self.assertIn("src/new.ts", detail)
+
+    def test_new_read_from_earlier_wave_or_wave0_passes(self):
+        owner = slice_spec("S1", owns=["[NEW] src/new.ts"])
+        reader = slice_spec("S2", owns=["src/a.ts"], reads=["[NEW] src/new.ts"])
+        self_reader = slice_spec("S1", owns=["[NEW] src/new.ts"], reads=["src/new.ts"])
+        cases = (
+            ("earlier wave", _two_wave_plan(owner, reader)),
+            ("wave 0", plan_text([reader])),
+            ("same slice", plan_text([self_reader])),
+        )
+        for order, plan in cases:
+            with self.subTest(order=order):
+                code, report = self.run_preflight(plan)
+                self.assertEqual((code, report["diagnostics"]), (0, []))
 
     def test_symbol_absent_from_file_fails(self):
         spec = slice_spec(owns=["src/a.ts"], symbols=[{"path": "src/a.ts", "name": "Calc.mul", "signature": "mul(a: number): number", "contract": "c"}])
@@ -98,6 +147,13 @@ class PreflightTest(unittest.TestCase):
                 listed = slice_spec(owns=["src/a.ts"], reads=["src/b.ts"], symbols=[changed])
                 code, report = self.run_preflight(plan_text([listed]))
                 self.assertEqual((code, report["diagnostics"]), (0, []))
+
+    def test_new_tagged_caller_counts_as_listed(self):
+        self.write("src/b.ts", "import { add } from './a';\nexport const three = add(1, 2);\n")
+        changed = {"path": "src/a.ts", "name": "add", "signature": "add(a: string): string", "contract": "c"}
+        spec = slice_spec(owns=["src/a.ts"], reads=["[NEW] src/b.ts"], symbols=[changed])
+        code, report = self.run_preflight(plan_text([spec]))
+        self.assertEqual((code, report["diagnostics"]), (0, []))
 
     def test_autosaved_plan_copies_are_not_callers(self):
         self.write(".omp/plans/OLD_PLAN.md", "Change `add` to take strings.\n")

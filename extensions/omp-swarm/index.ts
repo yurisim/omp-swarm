@@ -374,7 +374,7 @@ export default function ompSwarmExtension(
 	observe("tool_call", (event, ctx) => {
 		refreshModel(ctx);
 		if (ctx.agent) store.noteActivity(ctx.agent.id);
-		if (event.toolName === "ask" && typeof event.toolCallId === "string") store.pauseStalls(`tool:${event.toolCallId}`, ctx.agent?.id ?? COORDINATOR);
+		if (event.toolName === "ask" && typeof event.toolCallId === "string") store.pauseStalls(`tool:${event.toolCallId}`, ctx.agent?.id ?? store.getMainId());
 		if (event.toolName !== "task" && event.toolName !== "write") return;
 		const input = event.input;
 		if (typeof input !== "object" || input === null) return;
@@ -401,7 +401,7 @@ export default function ompSwarmExtension(
 			const target = extractAgentTarget(input.path);
 			if (target) {
 				const tag = ctx.agent?.kind === "sub" ? "info" : "owner-edit";
-				store.recordAgentMessage(ctx.agent?.id ?? COORDINATOR, target, input.content.slice(0, SNIPPET_LENGTH), tag);
+				store.recordAgentMessage(ctx.agent?.id ?? store.getMainId(), target, input.content.slice(0, SNIPPET_LENGTH), tag);
 			}
 		}
 	});
@@ -418,11 +418,11 @@ export default function ompSwarmExtension(
 				"path" in input && typeof input.path === "string" && input.path.startsWith("agent://"))) {
 			for (const failure of readTaskFailures(text)) store.failSpawn(failure.id, failure.text);
 		}
-		const from = ctx.agent?.id ?? COORDINATOR;
+		const from = ctx.agent?.id ?? store.getMainId();
 		const frames = parseScreenshots(text);
 		if (frames.length) {
 			const lines = frames.map(({ path, caption }) => `Screenshot: ${path} | ${caption}`).join("\n");
-			store.recordAgentMessage(from, COORDINATOR, lines, "info");
+			store.recordAgentMessage(from, store.getMainId(), lines, "info");
 		}
 	});
 
@@ -438,7 +438,7 @@ export default function ompSwarmExtension(
 		if (typeof from !== "string" || !from || typeof to !== "string" || !to) return;
 		const collapsed = typeof reason === "string" ? reason.replace(/\s+/g, " ").trim() : "";
 		const text = `Model fallback: ${from} → ${to}` + (collapsed ? ` (${collapsed.slice(0, 160)})` : "");
-		store.recordFeedNote(ctx.agent.id, COORDINATOR, text);
+		store.recordFeedNote(ctx.agent.id, store.getMainId(), text);
 	});
 
 	observe("retry_fallback_succeeded", (event, ctx) => refreshModel(ctx, bareModelId(event.model)));

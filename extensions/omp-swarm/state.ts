@@ -255,7 +255,11 @@ export class SwarmStore implements SwarmStoreLike {
 			const { member } = this.addMember(info.id, info.name, info.role, info.kind, now, info.model);
 			if (info.threadId !== undefined) this.moveMember(member, info.threadId);
 		}
-		if (info.kind === "main") this.mainId = info.id;
+		if (info.kind === "main") {
+			const previous = this.mainId;
+			this.mainId = info.id;
+			if (previous !== info.id && !this.members.has(previous)) this.readdress(previous, info.id);
+		}
 		this.publish();
 	}
 
@@ -373,6 +377,10 @@ export class SwarmStore implements SwarmStoreLike {
 
 	getReelFramePath(index: number): string | null {
 		return this.reel[index]?.path ?? null;
+	}
+
+	getMainId(): string {
+		return this.mainId;
 	}
 
 	pauseStalls(key: string, ownerId: string | null): void {
@@ -595,6 +603,19 @@ export class SwarmStore implements SwarmStoreLike {
 		if (member.threadId !== null) this.threads.get(member.threadId)?.memberIds.delete(member.id);
 		member.threadId = threadId;
 		if (threadId !== null) this.threads.get(threadId)?.memberIds.add(member.id);
+	}
+
+	private readdress(from: string, to: string): void {
+		for (let index = 0; index < this.messages.length; index++) {
+			const message = this.messages[index];
+			if (message.from !== from && message.to !== from) continue;
+			this.messages[index] = Object.freeze({
+				...message,
+				from: message.from === from ? to : message.from,
+				to: message.to === from ? to : message.to,
+			});
+		}
+		for (const frame of this.reel) if (frame.from === from) frame.from = to;
 	}
 
 	private appendMessage(

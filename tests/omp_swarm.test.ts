@@ -417,6 +417,49 @@ describe("SwarmStore", () => {
 		}
 	});
 
+	test("SwarmStore re-addresses placeholder coordinator traffic when the main agent registers late", async () => {
+		const { SwarmStore } = await import(STATE);
+		const MAIN = { id: "Main", name: "coordinator", role: "Coordinator", kind: "main" as const };
+		setSystemTime(new Date(T0));
+		try {
+			const store = new SwarmStore({ stallThresholdMs: 1000 });
+			store.recordTaskBatch("Wave 1", [{ name: "S1" }, { name: "S2" }]);
+			store.completeMember("S1", "Finished");
+			expect(stalled(store.checkStalls(T0 + 1000))).toEqual(["S2"]);
+			store.recordAgentMessage("coordinator", "S2", "Screenshot: /x/a.png | Frame");
+			store.registerMember(MAIN);
+			const snap: SwarmSnapshot = store.getSnapshot();
+			expect(snap.messages.map(m => [m.seq, m.tag, m.from, m.to])).toEqual([
+				[1, "spawn", "Main", "S1"],
+				[2, "spawn", "Main", "S2"],
+				[3, "done", "S1", "Main"],
+				[4, "stall", "monitor", "Main"],
+				[5, "info", "Main", "S2"],
+			]);
+			expect(snap.messages[3].subjectId).toBe("S2");
+			expect(snap.reel.map(frame => frame.from)).toEqual(["Main"]);
+			expect(store.getMainId()).toBe("Main");
+			// Traffic recorded after registration goes straight to the registered id.
+			store.completeMember("S2", "Finished too");
+			expect(store.getSnapshot().messages.at(-1)).toMatchObject({ tag: "done", from: "S2", to: "Main" });
+
+			// A second real main agent never rewrites the first one's history.
+			const two = new SwarmStore();
+			two.registerMember({ ...MAIN, id: "A" });
+			two.recordTaskBatch("Wave 1", [{ name: "S1" }]);
+			two.registerMember({ ...MAIN, id: "B" });
+			expect(two.getSnapshot().messages.map(m => [m.from, m.to])).toEqual([["A", "S1"]]);
+
+			// A registered worker that owns the placeholder id keeps its messages.
+			const named = new SwarmStore();
+			named.recordTaskBatch("Wave 1", [{ name: "coordinator" }]);
+			named.registerMember(MAIN);
+			expect(named.getSnapshot().messages.map(m => [m.from, m.to])).toEqual([["coordinator", "coordinator"]]);
+		} finally {
+			setSystemTime();
+		}
+	});
+
 	test("SwarmStore checkStalls flags an owner-edit its recipient has not answered", async () => {
 		const { SwarmStore } = await import(STATE);
 		setSystemTime(new Date(T0));
@@ -999,6 +1042,33 @@ describe("ompSwarmExtension", () => {
 			expect(results.every(r => r === undefined)).toBe(true);
 			expect((await member())?.model).toBe("gpt-b-live");
 			expect(await fallbacks()).toHaveLength(1);
+		} finally {
+			await main.command?.handler("stop", main.ctx);
+		}
+	});
+
+	test("ompSwarmExtension addresses fallback notes and screenshot relays to the registered main agent", async () => {
+		const { bind, state, urlFromNotes } = await bindSessions();
+		const main = bind("main", "Main");
+		const child = bind("sub", "F1");
+		try {
+			await main.command!.handler("reset", main.ctx);
+			await main.emit("session_start", {});
+			await main.emit("tool_call", { toolName: "task", toolCallId: "spawn-F1", input: { tasks: [{ name: "F1", agent: "synth" }] } });
+			await child.emit("session_start", {});
+			await child.emit("retry_fallback_applied", { from: "anthropic/claude-a:high", to: "openai/gpt-b:low", role: "task", reason: "overloaded" });
+			await child.emit("tool_result", {
+				toolName: "bash", toolCallId: "b1", isError: false,
+				content: [{ type: "text", text: "ok\nScreenshot: /x/relay.png | Relay frame" }],
+			});
+			await main.command!.handler("", main.ctx);
+			const url = urlFromNotes();
+			expect(url).toBeDefined();
+			const snap = await state(url!);
+			const ids = new Set(snap.members.map(m => m.id));
+			// Any endpoint outside the member list becomes a ghost node in the constellation.
+			expect(snap.messages.filter(m => !ids.has(m.from) || !ids.has(m.to)).map(m => [m.from, m.to, m.text])).toEqual([]);
+			expect(snap.messages.filter(m => m.from === "F1").map(m => m.to)).toEqual(["Main", "Main"]);
 		} finally {
 			await main.command?.handler("stop", main.ctx);
 		}

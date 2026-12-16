@@ -24,7 +24,7 @@ Concise repo rules for `omp-swarm`. Keep this file short: it loads on every turn
   - Python: dotted unittest id from repo root (`python -m unittest tests.<module>.<Class>.<method>`).
 - **Wave-0 red:** run each new spec test alone using the test-id command above. It must fail on an assertion, not on an import, load, or harness error.
 - **Skills per file type** (for `synth` rule 8 and `adversarial-reviewer` rule 97):
-  - `extensions/omp-swarm/ui.ts`: `skill://modern-web-guidance`, and `skill://color-audit` when adding or changing colors, tokens, or color-coded meaning.
+  - `extensions/omp-swarm/ui.ts`: `skill://modern-web-guidance`.
 - **Slices must not:** bump `version` in `package.json` or `plugin.json`, add external dependencies (`bun add`, `npm install`, `pip install`), commit or run state-changing git commands, or edit `tests/` outside `owns`.
 - **Baseline worktree:** `ovnfs new --name base --rev $BASE`, run the failing command there, then remove it with `ovnfs rm base`.
 - **KNOWN sources:** none (no tracked defect docs).

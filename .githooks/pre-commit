@@ -26,14 +26,6 @@ if ! git diff --quiet -- package.json; then
     printf '%s\n' 'pre-commit: package.json has unstaged changes; stage or stash them so the version bump can be committed' >&2
     exit 1
 fi
-has_plugin=
-if git ls-files --error-unmatch -- plugin.json >/dev/null 2>&1; then
-    has_plugin=yes
-    if ! git diff --quiet -- plugin.json; then
-        printf '%s\n' 'pre-commit: plugin.json has unstaged changes; stage or stash them so the version bump can be committed' >&2
-        exit 1
-    fi
-fi
 
 patch=${staged_version##*.}
 # Shell arithmetic treats leading zeroes as octal, so normalize the patch first.
@@ -75,9 +67,5 @@ rewrite_version_file() (
 
 rewrite_version_file package.json "$new_version" || exit 1
 git add package.json || exit 1
-if [ -n "$has_plugin" ]; then
-    rewrite_version_file plugin.json "$new_version" || exit 1
-    git add plugin.json || exit 1
-fi
 printf 'pre-commit: version %s -> %s\n' "$staged_version" "$new_version" >&2
 exit 0

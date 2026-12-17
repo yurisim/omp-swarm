@@ -39,32 +39,6 @@ Measure pipeline runs:
 
     python tools/session_metrics.py --since 2026-11-21 [--project <text>] [--json]
 
-## Install (Antigravity)
-
-The repository root includes `plugin.json`, so Antigravity can load the same `skills/` and `rules/` directly (each skill pairs its OMP `SKILL.md` with an `antigravity.md` runtime adapter).
-
-1. **Full plugin (recommended — loads `rules/`, `skills/` and `hooks.json`):** clone the repo and register its parent directory in `~/.gemini/config/plugins.json` with an **absolute** path (verified on Windows; a Windows directory junction under `~/.gemini/config/plugins/` is seen by `agy plugin list` but not loaded by the Antigravity language server, and a `~/...` path did not load):
-
-       {
-         "entries": [
-           { "path": "C:/Users/<you>/projects", "include_only": ["omp-swarm"] }
-         ]
-       }
-
-   Note: `agy plugin validate .` loads `skills: 3`, `rules: 1` and `hooks: 1` while skipping OMP's `agents/*.md` files (which Antigravity registers at runtime via `define_subagent`). `hooks.json` runs `tools/antigravity_preflight_hook.py`, which denies a `write_file` of a plan (`implementation_plan.md` or `*-plan.md` with `## Parallel waves`) when plan-preflight fails.
-
-2. **Skills only (no always-on rule):** register the `skills/` directory in `~/.gemini/config/skills.json`:
-
-       {
-         "entries": [
-           { "path": "/path/to/omp-swarm/skills" }
-         ]
-       }
-
-3. Delete any manually copied `plan-preflight`, `parallel-fanout`, or `adversarial-review` directories under `~/.gemini/config/skills/` so they do not shadow the plugin.
-
-Antigravity does not run OMP's `agent-end` advisor hook or `modelRoles`; each skill's `antigravity.md` maps implementation waves and cross-family adversarial reviews to `swarm` workers (with `define_subagent`/`invoke_subagent` as fallback), messaging (`post_message` / `send_message`), user prompts (`ask_question`), and model pinning for cross-family review.
-
 ## Required omp settings
 
 The reviewer agents' advisor must finish its review before the reviewer returns. Set in `~/.omp/agent/config.yml`:

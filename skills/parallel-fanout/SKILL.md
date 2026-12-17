@@ -5,8 +5,6 @@ description: "Main-session coordinator only; subagents never load this skill. Au
 
 # parallel-fanout - parallel execution skill
 
-> Running in Antigravity? Also read [antigravity.md](./antigravity.md) for tool, path, subagent, and model-tier mappings.
-
 Replan apparently serial work before running it serially. Fan out when 2+ slices have disjoint writes, need no sibling output within a wave, and can agree up front on interfaces, schemas, ownership, and no-touch zones.
 
 ## 0. Baseline
@@ -61,7 +59,7 @@ Barrier: the project's AGENTS.md pipeline section names the command (`<barrier>`
 
 While slices run, do only coordinator-owned work already due. When none is left, end the turn; slice results and messages wake it. Never call `wait` or read `proc://` or `agent://` to poll. Update `todo` in the same response as the next action, never in a response of its own. Apply every `planDeviations` entry to dependent artifacts before gating. For a result arriving before the wave finishes, run its `sonic` gate if applicable, then end with one line naming what is still running, not a result summary.
 
-**Peer-to-peer coordination:** Sibling `synth` slices in the same wave settle questions about each other's files directly with the owning peer from the `Peers:` line via `write agent://<peer>` (Antigravity: `post_message` mentioning `@<peer>`), strictly within `owns` and approved contracts, without bouncing through the coordinator (still never editing another slice's `owns` or changing contracts).
+**Peer-to-peer coordination:** Sibling `synth` slices in the same wave settle questions about each other's files directly with the owning peer from the `Peers:` line via `write agent://<peer>`, strictly within `owns` and approved contracts, without bouncing through the coordinator (still never editing another slice's `owns` or changing contracts).
 
 **Owner edits:** Keep `OWNERS` (slice id → current implementation agent id) from wave 1 spawn through the final audit gate. Route all changes within `synth` ownership to that owner, never inline, to preserve review routing by author family. The coordinator edits wave-0 artifacts, its own docs, and `sonic` text except when routing an advisory, gate failure, or audit finding to the `sonic` owner.
 

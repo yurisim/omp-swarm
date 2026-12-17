@@ -5,8 +5,6 @@ description: Main-session coordinator only; subagents never load this skill. Zer
 
 # plan-preflight
 
-> Running in Antigravity? See [antigravity.md](./antigravity.md) for the script path and tool mapping.
-
 Run from the repository root (stdlib Python 3.10+). `preflight.py` sits beside this file: `<skill-dir>` is the directory of the `[Skill file: ...]` path shown at the top of this skill.
 
     python "<skill-dir>/preflight.py" - < local://<slug>-plan.md

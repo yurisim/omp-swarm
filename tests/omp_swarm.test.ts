@@ -1107,6 +1107,106 @@ describe("ompSwarmExtension", () => {
 		}
 	});
 
+	const iso = (offset: number) => new Date(T0 + offset).toISOString();
+	const spawnEntries = (at: number, callId: string, tasks: Array<{ name?: string; agent?: string; task?: string }>, ids: string[], isError = false) => [
+		{ type: "message", timestamp: iso(at), message: { role: "assistant", content: [{ type: "toolCall", id: callId, name: "task", arguments: { i: `Batch ${callId}`, tasks } }] } },
+		{ type: "message", timestamp: iso(at + 10), message: { role: "toolResult", toolCallId: callId, toolName: "task", isError, content: [{ type: "text", text: "Spawned" }], details: { progress: ids.map(id => ({ id })) } } },
+	];
+	const envelope = (id: string, status: string, body: string) =>
+		`<task-result id="${id}" agent="synth" status="${status}" model="anthropic/claude-x:medium" duration="5s">\n${body}\n</task-result>`;
+	const delivery = (at: number, content: string) => ({ type: "custom_message", customType: "async-result", timestamp: iso(at), content });
+	const sessionOf = (file: string, entries: unknown[], name?: string) => ({
+		getBranch: () => entries, getSessionFile: () => file, getSessionName: () => name,
+	});
+
+	test("ompSwarmExtension rebuilds past swarms from the transcript when a session is resumed at startup", async () => {
+		const { bind, notes, state, urlFromNotes } = await bindSessions();
+		const main = bind("main", "Main");
+		try {
+			await main.command!.handler("reset", main.ctx);
+			notes.length = 0;
+			main.ctx.sessionManager = sessionOf("a.jsonl", [
+				{ type: "mode_change", timestamp: iso(0), mode: "none", data: { approvedPlanFilePath: "local://x-plan.md" } },
+				...spawnEntries(1000, "c1", [{ name: "S1", agent: "synth" }, { agent: "scout" }, { name: "S3", agent: "synth" }, { name: "S4", agent: "synth" }], ["S1-2", "QuickFox", "S3", "S4"]),
+				...spawnEntries(2000, "c2", [{ name: "Never" }], [], true),
+				delivery(5000, `notice\n${envelope("S1-2", "completed", "<output>\nfirst done\n</output>")}\n${envelope("QuickFox", "completed", '<preview full-output="agent://QuickFox">\nlong report\n</preview>')}`),
+				{ type: "message", timestamp: iso(5500), message: { role: "assistant", content: [{ type: "toolCall", id: "w1", name: "wait", arguments: {} }] } },
+				{ type: "message", timestamp: iso(6000), message: { role: "toolResult", toolCallId: "w1", toolName: "wait", isError: false, content: [{ type: "text", text: `${envelope("S1-2", "completed", "<output>\nfirst done\n</output>")}\n${envelope("S3", "failed (exit 1)", "<output>\nboom\n</output>")}` }] } },
+				null, { type: "message" }, { type: "message", timestamp: "bad", message: { role: "assistant", content: "text" } },
+			], "Restored plan");
+			await main.emit("session_start", {});
+			// Restoring must not open a server or post anything by itself.
+			expect(notes).toEqual([]);
+
+			await main.command!.handler("", main.ctx);
+			const snap = await state(urlFromNotes()!);
+			expect(snap.goalTitle).toBe("Restored plan");
+			expect(snap.startedAt).toBe(T0);
+			expect(snap.threads.map(t => [t.title, t.memberIds])).toEqual([["Batch c1", ["S1-2", "QuickFox", "S3", "S4"]]]);
+			expect(snap.members.map(m => [m.id, m.status, m.model])).toEqual([
+				["Main", "active", "model-Main"], ["S1-2", "done", "claude-x"], ["QuickFox", "done", "claude-x"], ["S3", "blocked", "claude-x"], ["S4", "retired", ""],
+			]);
+			expect([snap.totalTasks, snap.doneTasks]).toEqual([4, 2]);
+			// The repeated S1-2 delivery is recorded once, and times come from the transcript.
+			expect(snap.messages.filter(m => m.tag !== "spawn").map(m => [m.from, m.to, m.tag, m.text, m.timestamp])).toEqual([
+				["S1-2", "Main", "done", "first done", T0 + 5000],
+				["QuickFox", "Main", "done", "long report", T0 + 5000],
+				["S3", "Main", "blocked", "boom", T0 + 6000],
+			]);
+
+			// A resumed agent goes back to work on the restored member.
+			const child = bind("sub", "S4");
+			await child.emit("session_start", {});
+			expect((await state(urlFromNotes()!)).members.find(m => m.id === "S4")?.status).toBe("working");
+
+			// A second session_start in the same process keeps the live swarm.
+			await main.emit("session_start", {});
+			expect((await state(urlFromNotes()!)).members.find(m => m.id === "S4")?.status).toBe("working");
+		} finally {
+			await main.command?.handler("stop", main.ctx);
+			await main.command?.handler("reset", main.ctx);
+		}
+	});
+
+	test("ompSwarmExtension swaps swarms on in-process resume and keeps them on new or same-file switches", async () => {
+		const { bind, state, urlFromNotes } = await bindSessions();
+		const main = bind("main", "Main");
+		try {
+			await main.command!.handler("reset", main.ctx);
+			await main.emit("session_start", {});
+			await main.emit("tool_call", { toolName: "task", toolCallId: "live", input: { tasks: [{ name: "Old", agent: "synth" }] } });
+			await main.command!.handler("", main.ctx);
+			const url = urlFromNotes()!;
+			const subs = async () => (await state(url)).members.filter(m => m.kind === "sub").map(m => [m.id, m.status]);
+
+			main.ctx.sessionManager = sessionOf("b.jsonl", [
+				...spawnEntries(0, "c1", [{ name: "B1" }, { name: "B2" }], ["B1", "B2"]),
+				delivery(1000, `${envelope("B1", "completed", "<output>\nok\n</output>")}\n${envelope("B2", "completed", "<output>\nok\n</output>")}`),
+				{ type: "message", timestamp: iso(2000), message: { role: "assistant", content: [{ type: "toolCall", id: "e1", name: "write", arguments: { path: "agent://B1", content: "Fix it" } }, { type: "toolCall", id: "e2", name: "write", arguments: { path: "agent://B2", content: "Fix it too" } }] } },
+				delivery(3000, envelope("B1", "completed", "<output>\nok\n</output>")),
+			]);
+			await main.emit("session_switch", { reason: "new", previousSessionFile: "a.jsonl" });
+			expect(await subs()).toEqual([["Old", "working"]]);
+			await main.emit("session_switch", { reason: "resume", previousSessionFile: "b.jsonl" });
+			expect(await subs()).toEqual([["Old", "working"]]);
+
+			// B1 answered its edit with the same text; B2 never answered, so its process is shown as gone.
+			await main.emit("session_switch", { reason: "resume", previousSessionFile: "a.jsonl" });
+			expect(await subs()).toEqual([["B1", "done"], ["B2", "retired"]]);
+			const snap = await state(url);
+			expect(snap.messages.filter(m => m.tag === "done").map(m => m.from)).toEqual(["B1", "B2", "B1"]);
+			expect(snap.attention).toEqual([]);
+
+			// A resumed session without swarms does not keep the previous one's.
+			main.ctx.sessionManager = sessionOf("c.jsonl", []);
+			await main.emit("session_switch", { reason: "resume", previousSessionFile: "b.jsonl" });
+			expect((await state(url)).members.map(m => m.id)).toEqual(["Main"]);
+		} finally {
+			await main.command?.handler("stop", main.ctx);
+			await main.command?.handler("reset", main.ctx);
+		}
+	});
+
 	test("ompSwarmExtension applies plan layout, captures screenshots, alerts stalls and clears its timer on shutdown", async () => {
 		const { default: ompSwarmExtension } = await import(EXT);
 		const notes: string[] = [];

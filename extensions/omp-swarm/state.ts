@@ -182,6 +182,7 @@ export class SwarmStore implements SwarmStoreLike {
 	private readonly stalls = new Map<string, Stall>();
 	private readonly stallPauses = new Map<string, string | null>();
 	private stallClockAt = 0;
+	private replayAt: number | null = null;
 	private readonly reel: Omit<SwarmReelFrame, "index">[] = [];
 	// Fixed-size history: position is derived from the monotonically increasing sequence.
 	private readonly messages: SwarmMessage[] = [];
@@ -218,7 +219,7 @@ export class SwarmStore implements SwarmStoreLike {
 		for (const spec of layout.threads ?? []) {
 			let thread = this.threads.get(spec.id);
 			if (!thread) {
-				thread = { id: spec.id, title: spec.title, createdAt: Date.now(), memberIds: new Set() };
+				thread = { id: spec.id, title: spec.title, createdAt: this.now(), memberIds: new Set() };
 				this.threads.set(spec.id, thread);
 			}
 			thread.title = spec.title;
@@ -233,7 +234,7 @@ export class SwarmStore implements SwarmStoreLike {
 	}
 
 	registerMember(info: { id: string; name: string; role: string; kind: "main" | "sub"; model?: string; threadId?: string | null }): void {
-		const now = Date.now();
+		const now = this.now();
 		const entry = this.members.get(info.id);
 		if (entry) {
 			const member = entry.member;
@@ -293,7 +294,7 @@ export class SwarmStore implements SwarmStoreLike {
 		let id: string;
 		do id = `thread-${this.nextThreadId++}`;
 		while (this.threads.has(id));
-		const createdAt = Date.now();
+		const createdAt = this.now();
 		this.threads.set(id, { id, title, createdAt, memberIds: new Set() });
 		const named = tasks.some(task => !task.name) ? new Set(tasks.map(task => task.name)) : null;
 		for (const task of tasks) {
@@ -317,7 +318,7 @@ export class SwarmStore implements SwarmStoreLike {
 			this.appendMessage(this.mainId, memberId, task.task ?? `Spawned ${memberId}`, "spawn", task.task ? parseSliceJson(task.task) : null, createdAt);
 		}
 		this.totalTasks += tasks.length;
-		const autoStart = !this.autoStarted && tasks.length > 0 && this.totalTasks >= this.autoStartThreshold;
+		const autoStart = this.replayAt === null && !this.autoStarted && tasks.length > 0 && this.totalTasks >= this.autoStartThreshold;
 		if (autoStart) this.autoStarted = true;
 		this.publish(autoStart ? this.onAutoStart : undefined);
 		return id;
@@ -337,7 +338,7 @@ export class SwarmStore implements SwarmStoreLike {
 	noteActivity(memberId: string): void {
 		const member = this.members.get(memberId)?.member;
 		if (!member) return;
-		member.lastActivityAt = Date.now();
+		member.lastActivityAt = this.now();
 		this.stalls.delete(memberId);
 		if (member.kind === "sub" && member.status !== "working") {
 			member.status = "working";
@@ -355,7 +356,7 @@ export class SwarmStore implements SwarmStoreLike {
 		if (entry.spawned) this.doneTasks += Number(outcome === "done") - Number(entry.outcome === "done");
 		entry.outcome = outcome;
 		member.status = outcome;
-		member.endedAt = Date.now();
+		member.endedAt = this.now();
 		this.appendMessage(id, this.mainId, jsonToMarkdown(outputText) ?? outputText, outcome, payload);
 		this.publish();
 	}
@@ -369,7 +370,7 @@ export class SwarmStore implements SwarmStoreLike {
 		const member = this.members.get(id)?.member;
 		if (!member || member.status === "retired") return;
 		member.status = "retired";
-		member.lastActivityAt = Date.now();
+		member.lastActivityAt = this.now();
 		member.endedAt ??= member.lastActivityAt;
 		if (this.stalls.get(id)?.ownerEditSeq === null) this.stalls.delete(id);
 		this.publish();
@@ -565,7 +566,7 @@ export class SwarmStore implements SwarmStoreLike {
 	reset(): void {
 		this.goalTitle = "";
 		this.goalSummary = "";
-		this.startedAt = Date.now();
+		this.startedAt = this.now();
 		this.mainId = "coordinator";
 		this.totalTasks = 0;
 		this.doneTasks = 0;
@@ -582,6 +583,37 @@ export class SwarmStore implements SwarmStoreLike {
 		this.stallClockAt = 0;
 		this.reel.length = 0;
 		this.publish();
+	}
+
+	restore(startedAt: number, load: (at: (timestamp: number) => void) => void): void {
+		this.replayAt = startedAt;
+		try {
+			this.reset();
+			load(timestamp => {
+				if (Number.isFinite(timestamp)) this.replayAt = timestamp;
+			});
+		} finally {
+			const pendingEdits = new Set<string>();
+			for (const message of this.messages) {
+				if (message.tag !== "owner-edit") continue;
+				const recipient = this.members.get(message.to);
+				if (recipient && recipient.member.kind === "sub" && message.seq > recipient.lastSentSeq) {
+					pendingEdits.add(message.to);
+				}
+			}
+			for (const [id, { member }] of this.members) {
+				if (member.kind === "sub" && (member.status === "working" || pendingEdits.has(id))) {
+					this.retireMember(id);
+				}
+			}
+			this.stalls.clear();
+			this.replayAt = null;
+			this.publish();
+		}
+	}
+
+	private now(): number {
+		return this.replayAt ?? Date.now();
 	}
 
 	private addMember(id: string, name: string, role: string, kind: "main" | "sub", startedAt: number, model = ""): MemberEntry {
@@ -620,7 +652,7 @@ export class SwarmStore implements SwarmStoreLike {
 
 	private appendMessage(
 		from: string, to: string, text: string, tag: MessageTag, payload: Record<string, unknown> | null,
-		{ timestamp = Date.now(), subjectId, feedOnly }: { timestamp?: number; subjectId?: string; feedOnly?: boolean } = {},
+		{ timestamp = this.now(), subjectId, feedOnly }: { timestamp?: number; subjectId?: string; feedOnly?: boolean } = {},
 	): SwarmMessage {
 		const sender = this.members.get(from);
 		const recipient = this.members.get(to);
@@ -660,6 +692,7 @@ export class SwarmStore implements SwarmStoreLike {
 	}
 
 	private publish(onAutoStart?: (snapshot: SwarmSnapshot) => void): void {
+		if (this.replayAt !== null) return;
 		if (!onAutoStart && !this.listeners.size) return;
 		const snapshot = this.getSnapshot();
 		for (const listener of this.listeners) {

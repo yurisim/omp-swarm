@@ -141,6 +141,7 @@ export interface ExtensionContext {
 	agent?: ExtensionAgentInfo;
 	models?: { current(): { id: string } | null | undefined };
 	ui: { notify(message: string, level?: "info" | "warning" | "error"): void };
+	sessionManager?: { getBranch(): unknown[]; getSessionFile(): string | undefined; getSessionName(): string | undefined };
 }
 
 export interface ExtensionCustomMessage {
@@ -160,6 +161,7 @@ export type ExtensionHandler = (event: Record<string, unknown>, ctx: ExtensionCo
 /** The omp events omp-swarm observes; a misspelled name fails type checking. */
 export type ExtensionEventName =
 	| "session_start"
+	| "session_switch"
 	| "plan_review_requested"
 	| "plan_review_resolved"
 	| "tool_call"

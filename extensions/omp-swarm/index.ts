@@ -196,16 +196,172 @@ function readYieldCompletion(content: unknown): { text: string; isError?: true }
 	return undefined;
 }
 
-export function readTaskFailures(text: string): Array<{ id: string; text: string }> {
-	const failures: Array<{ id: string; text: string }> = [];
+function readTaskResults(text: string): Array<{ id: string; text: string; failed: boolean; model?: string }> {
+	const results: Array<{ id: string; text: string; failed: boolean; model?: string }> = [];
 	for (const [, attrs, body] of text.matchAll(/<task-result\b([^>]*)>([\s\S]*?)<\/task-result>/g)) {
 		const id = /\bid="([^"]+)"/.exec(attrs)?.[1];
 		const status = /\bstatus="([^"]+)"/.exec(attrs)?.[1];
-		if (!id || !status || status.startsWith("completed")) continue;
-		const output = /<output>([\s\S]*?)<\/output>/.exec(body)?.[1].trim();
-		failures.push({ id, text: output || body.trim() || `Spawn ${status}` });
+		if (!id || !status) continue;
+		const failed = !status.startsWith("completed");
+		const extracted = (/<output>([\s\S]*?)<\/output>/.exec(body)?.[1] ?? /<preview\b[^>]*>([\s\S]*?)<\/preview>/.exec(body)?.[1])?.trim();
+		const resultText = extracted || (failed ? body.trim() || `Spawn ${status}` : "");
+		const model = bareModelId(/\bmodel="([^"]+)"/.exec(attrs)?.[1]);
+		results.push({ id, text: resultText, failed, ...(model ? { model } : {}) });
 	}
-	return failures;
+	return results;
+}
+
+export function readTaskFailures(text: string): Array<{ id: string; text: string }> {
+	return readTaskResults(text).filter(r => r.failed).map(({ id, text }) => ({ id, text }));
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function recordSpawns(input: object, ids?: Array<string | undefined>): boolean {
+	const tasks = "tasks" in input ? input.tasks : undefined;
+	if (!Array.isArray(tasks) || !tasks.length || !tasks.every(isTask)) return false;
+	store.recordTaskBatch(
+		deriveBatchTitle(input as Record<string, unknown>, tasks),
+		tasks.map((task, i) => ({ ...task, name: ids?.[i] ?? task.name, description: describeTask(task) })),
+	);
+	return true;
+}
+
+function recordAgentWrite(input: object, from: string, tag: "info" | "owner-edit"): string | undefined {
+	if ("path" in input && typeof input.path === "string" &&
+		"content" in input && typeof input.content === "string") {
+		const target = extractAgentTarget(input.path);
+		if (target) {
+			store.recordAgentMessage(from, target, input.content.slice(0, SNIPPET_LENGTH), tag);
+			return target;
+		}
+	}
+	return undefined;
+}
+
+function returnsTaskResults(toolName: unknown, input: unknown): boolean {
+	return toolName === "wait" || toolName === "task" ||
+		(toolName === "read" && typeof input === "object" && input !== null &&
+			"path" in input && typeof input.path === "string" && input.path.startsWith("agent://"));
+}
+
+function recordScreenshots(from: string, text: string): void {
+	const frames = parseScreenshots(text);
+	if (!frames.length) return;
+	const lines = frames.map(({ path, caption }) => `Screenshot: ${path} | ${caption}`).join("\n");
+	store.recordAgentMessage(from, store.getMainId(), lines, "info");
+}
+
+function registerAgent(ctx: ExtensionContext): void {
+	const agent = ctx.agent;
+	if (!agent) return;
+	store.registerMember({
+		id: agent.id,
+		name: agent.kind === "main" ? COORDINATOR : agent.id,
+		role: agent.kind === "main" ? "Coordinator" : agent.name,
+		kind: agent.kind,
+		model: ctx.models?.current()?.id || undefined,
+	});
+}
+
+function restoreSession(ctx: ExtensionContext): void {
+	const manager = ctx.sessionManager;
+	if (!manager) return;
+	const entries = manager.getBranch();
+	if (!Array.isArray(entries)) return;
+	let startedAt = Date.now();
+	for (const entry of entries) {
+		if (isRecord(entry) && typeof entry.timestamp === "string") {
+			const parsed = Date.parse(entry.timestamp);
+			if (Number.isFinite(parsed)) {
+				startedAt = parsed;
+				break;
+			}
+		}
+	}
+
+	const callArgs = new Map<string, Record<string, unknown>>();
+	const callResults = new Map<string, { isError: boolean; ids?: Array<string | undefined> }>();
+	for (const entry of entries) {
+		if (!isRecord(entry) || entry.type !== "message" || !isRecord(entry.message)) continue;
+		const msg = entry.message;
+		if (msg.role === "assistant" && Array.isArray(msg.content)) {
+			for (const part of msg.content) {
+				if (isRecord(part) && part.type === "toolCall" && typeof part.id === "string" && isRecord(part.arguments)) {
+					callArgs.set(part.id, part.arguments);
+				}
+			}
+		} else if (msg.role === "toolResult" && typeof msg.toolCallId === "string" &&
+			(msg.toolName === "task" || msg.toolName === "write")) {
+			const isError = msg.isError === true;
+			let ids: Array<string | undefined> | undefined;
+			if (msg.toolName === "task" && isRecord(msg.details) && Array.isArray(msg.details.progress)) {
+				ids = msg.details.progress.map(item => isRecord(item) && typeof item.id === "string" && item.id ? item.id : undefined);
+			}
+			callResults.set(msg.toolCallId, { isError, ids });
+		}
+	}
+
+	store.restore(startedAt, at => {
+		registerAgent(ctx);
+		const spawned = new Set<string>();
+		const lastApplied = new Map<string, string>();
+		const applyEnvelopes = (text: string) => {
+			for (const result of readTaskResults(text)) {
+				if (lastApplied.get(result.id) === result.text) continue;
+				if (result.model) store.setMemberModel(result.id, result.model);
+				store.completeMember(result.id, result.text, result.failed);
+				lastApplied.set(result.id, result.text);
+			}
+		};
+		for (const entry of entries) {
+			if (!isRecord(entry)) continue;
+			if (typeof entry.timestamp === "string") at(Date.parse(entry.timestamp));
+			if (entry.type === "message" && isRecord(entry.message)) {
+				const msg = entry.message;
+				if (msg.role === "assistant" && Array.isArray(msg.content)) {
+					for (const part of msg.content) {
+						if (!isRecord(part) || part.type !== "toolCall" || !isRecord(part.arguments)) continue;
+						const res = typeof part.id === "string" ? callResults.get(part.id) : undefined;
+						if (part.name === "task") {
+							if (res?.isError) continue;
+							if (recordSpawns(part.arguments, res?.ids)) {
+								const tasks = Array.isArray(part.arguments.tasks) ? part.arguments.tasks : [];
+								for (let i = 0; i < tasks.length; i++) {
+									const id = res?.ids?.[i] ?? (isRecord(tasks[i]) && typeof tasks[i].name === "string" ? tasks[i].name : undefined);
+									if (id) {
+										spawned.add(id);
+										lastApplied.delete(id);
+									}
+								}
+							}
+						} else if (part.name === "write") {
+							if (res?.isError) continue;
+							const target = typeof part.arguments.path === "string" ? extractAgentTarget(part.arguments.path) : null;
+							if (target && recordAgentWrite(part.arguments, store.getMainId(), spawned.has(target) ? "owner-edit" : "info")) {
+								lastApplied.delete(target);
+							}
+						}
+					}
+				} else if (msg.role === "toolResult") {
+					const text = readText(msg.content);
+					if (text) {
+						const args = typeof msg.toolCallId === "string" ? callArgs.get(msg.toolCallId) : undefined;
+						if (returnsTaskResults(msg.toolName, args)) applyEnvelopes(text);
+						recordScreenshots(store.getMainId(), text);
+					}
+				}
+			} else if (entry.type === "custom_message" && entry.customType === "async-result") {
+				const text = readText(entry.content);
+				if (text) applyEnvelopes(text);
+			} else if (entry.type === "mode_change" && isRecord(entry.data) && typeof entry.data.approvedPlanFilePath === "string") {
+				store.setGoal(manager.getSessionName() ?? "");
+			}
+		}
+	});
+	if (idleStoppedAtTasks !== null) idleStoppedAtTasks = store.getSnapshot().totalTasks;
 }
 
 function ensureStallTimer(ui: ExtensionContext["ui"]): void {
@@ -339,15 +495,15 @@ export default function ompSwarmExtension(
 	});
 
 	observe("session_start", (_event, ctx) => {
-		const agent = ctx.agent;
-		if (!agent) return;
-		store.registerMember({
-			id: agent.id,
-			name: agent.kind === "main" ? COORDINATOR : agent.id,
-			role: agent.kind === "main" ? "Coordinator" : agent.name,
-			kind: agent.kind,
-			model: ctx.models?.current()?.id || undefined,
-		});
+		if (ctx.agent?.kind === "main" && store.getSnapshot().totalTasks === 0) restoreSession(ctx);
+		registerAgent(ctx);
+	});
+
+	observe("session_switch", (event, ctx) => {
+		if (ctx.agent?.kind === "main" && event.reason === "resume" &&
+			event.previousSessionFile !== ctx.sessionManager?.getSessionFile()) {
+			restoreSession(ctx);
+		}
 	});
 
 	// The resolved event only has a review id and choice; the requested event carries the title/path.
@@ -379,12 +535,7 @@ export default function ompSwarmExtension(
 		const input = event.input;
 		if (typeof input !== "object" || input === null) return;
 		if (event.toolName === "task") {
-			const tasks = "tasks" in input ? input.tasks : undefined;
-			if (!Array.isArray(tasks) || !tasks.length || !tasks.every(isTask)) return;
-			store.recordTaskBatch(
-				deriveBatchTitle(input as Record<string, unknown>, tasks),
-				tasks.map(task => ({ ...task, description: describeTask(task) })),
-			);
+			if (!recordSpawns(input)) return;
 			ensureStallTimer(ctx.ui);
 			if (server === null && idleStoppedAtTasks !== null) {
 				const snap = store.getSnapshot();
@@ -396,13 +547,8 @@ export default function ompSwarmExtension(
 				postSwarmChat(pi, summary);
 				ctx.ui.notify(summary, "info");
 			}
-		} else if ("path" in input && typeof input.path === "string" &&
-			"content" in input && typeof input.content === "string") {
-			const target = extractAgentTarget(input.path);
-			if (target) {
-				const tag = ctx.agent?.kind === "sub" ? "info" : "owner-edit";
-				store.recordAgentMessage(ctx.agent?.id ?? store.getMainId(), target, input.content.slice(0, SNIPPET_LENGTH), tag);
-			}
+		} else {
+			recordAgentWrite(input, ctx.agent?.id ?? store.getMainId(), ctx.agent?.kind === "sub" ? "info" : "owner-edit");
 		}
 	});
 
@@ -412,18 +558,10 @@ export default function ompSwarmExtension(
 		if (typeof event.toolCallId === "string") store.resumeStalls(`tool:${event.toolCallId}`);
 		const text = readText(event.content);
 		if (!text) return;
-		const { toolName, input } = event;
-		if (toolName === "wait" || toolName === "task" ||
-			(toolName === "read" && typeof input === "object" && input !== null &&
-				"path" in input && typeof input.path === "string" && input.path.startsWith("agent://"))) {
+		if (returnsTaskResults(event.toolName, event.input)) {
 			for (const failure of readTaskFailures(text)) store.failSpawn(failure.id, failure.text);
 		}
-		const from = ctx.agent?.id ?? store.getMainId();
-		const frames = parseScreenshots(text);
-		if (frames.length) {
-			const lines = frames.map(({ path, caption }) => `Screenshot: ${path} | ${caption}`).join("\n");
-			store.recordAgentMessage(from, store.getMainId(), lines, "info");
-		}
+		recordScreenshots(ctx.agent?.id ?? store.getMainId(), text);
 	});
 
 	observe("retry_fallback_applied", (event, ctx) => {

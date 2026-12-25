@@ -64,24 +64,6 @@ The package names no model, only omp model roles (`modelRoles` in `~/.omp/agent/
 
 Set `default`, `plan` and `slow` to one model, `task` and `advisor` to another, and keep the two groups different: each model reviews what the other wrote.
 
-### Using with EGM
-
-EGM's reviewer agents (`egm-design`, `egm-zoom-out`, ...) set no `model:`, so omp runs them on the model of the session that spawns them (`task.agentModelOverrides` → agent `model:` → parent model). A coordinator-model session therefore reviews its own designs with its own model. To make EGM reviews cross-family, map each reviewer to the task role in `~/.omp/agent/config.yml`:
-
-    task:
-      agentModelOverrides:
-        egm-design: "@task"
-        egm-codebase-details: "@task"
-        egm-zoom-out: "@task"
-        egm-comprehension: "@task"
-        egm-implementation-readiness: "@task"
-        egm-structural: "@task"
-        egm-inventive-catalyst: "@task"
-        egm-style: "@task"
-        egm-synthesizer: "@task"
-
-Cost: EGM reviews then share the task model's quota with `synth`. `egm-bootstrap-orchestrator` writes docs, not reviews, so it is left on the parent model.
-
 ## Project contract
 
 Each project's `AGENTS.md` carries a `Pipeline - <project> specifics` section: a barrier command (`--label`, `--expect red`, `--base`, `--full`, `-- <ids>`; writes `.scratch/barrier/<label>.json`) or an integration command for the no-barrier path, test-id format, skip markers, wave-0 red rules, slice-forbidden commands, baseline-worktree setup, KNOWN sources, and review conventions.

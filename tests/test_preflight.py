@@ -47,7 +47,7 @@ class PreflightTest(unittest.TestCase):
         path.write_text(text, encoding="utf-8", newline="")
         return path
 
-    def run_preflight(self, plan, stdin=False):
+    def run_preflight(self, plan, stdin=False, extra=()):
         if stdin:
             target, data = "-", plan
         else:
@@ -55,7 +55,7 @@ class PreflightTest(unittest.TestCase):
             plan_path.write_text(plan, encoding="utf-8")
             target, data = str(plan_path), None
         proc = subprocess.run(
-            [sys.executable, str(SCRIPT), "--root", str(self.root), target],
+            [sys.executable, str(SCRIPT), "--root", str(self.root), *extra, target],
             input=data, capture_output=True, text=True, encoding="utf-8",
         )
         return proc.returncode, json.loads(proc.stdout)
@@ -346,6 +346,77 @@ class PreflightTest(unittest.TestCase):
             with self.subTest(test_id):
                 _, report = self.run_preflight(plan_text([slice_spec(owns=["src/a.ts"], symbols=[changed], tests=[test_id])]))
                 self.assertEqual(self.codes(report), expected)
+
+    def test_blank_or_malformed_fields_fail(self):
+        symbol = {"path": "src/a.ts", "name": "add", "signature": ADD_SIG, "contract": "sum"}
+        cases = [
+            ("agent", ""), ("acceptance", "  "), ("owns", [""]), ("owns", ["[NEW] "]), ("reads", [" "]),
+            ("tests", [""]), ("invariants", [7]), ("invariants", [""]), ("invariants", [{"rule": "x"}]),
+        ]
+        cases += [("symbols", [{**symbol, key: " "}]) for key in symbol]
+        cases.append(("symbols", [{key: value for key, value in symbol.items() if key != "contract"}]))
+        for field, value in cases:
+            with self.subTest(field=field, value=value):
+                spec = slice_spec(owns=["src/a.ts"])
+                spec[field] = value
+                code, report = self.run_preflight(plan_text([spec]))
+                self.assertEqual((code, self.codes(report)), (1, ["BAD_SPEC"]))
+                self.assertEqual(report["diagnostics"][0]["slice"], "S1")
+                self.assertIn(field, report["diagnostics"][0]["detail"])
+
+    def test_empty_owns_is_only_for_task_slices(self):
+        for agent, expected in (("synth", ["BAD_SPEC"]), ("sonic", ["BAD_SPEC"]), ("task", [])):
+            with self.subTest(agent=agent):
+                spec = slice_spec(reads=["src/a.ts"])
+                spec["agent"] = agent
+                _, report = self.run_preflight(plan_text([spec]))
+                self.assertEqual(self.codes(report), expected)
+
+    def test_equivalent_spellings_are_one_path(self):
+        owner = slice_spec("S1", owns=["[NEW] src/new.ts"])
+        for spelling in ("src/./new.ts", "src//new.ts", "src/x/../new.ts", str(self.root / "src" / "new.ts")):
+            for tag in ("", "[NEW] "):
+                with self.subTest(spelling=spelling, tag=tag):
+                    reader = slice_spec("S2", owns=["src/a.ts"], reads=[tag + spelling])
+                    _, report = self.run_preflight(plan_text([owner, reader]))
+                    self.assertEqual(self.codes(report), ["NEW_READ_ORDER"])
+                    _, report = self.run_preflight(_two_wave_plan(owner, reader))
+                    self.assertEqual(self.codes(report), [])
+
+    def test_writes_outside_the_root_fail_and_reads_pass(self):
+        outside = Path(self._plans.name) / "shared.ts"
+        outside.write_text("export const x = 1;\n", encoding="utf-8")
+        symbol = {"path": "[NEW] ../o.ts", "name": "[NEW] f", "signature": "f(): void", "contract": "c"}
+        for name, spec, expected in (
+            ("new parent path", slice_spec(owns=["[NEW] ../o.ts"]), ["OUTSIDE_ROOT"]),
+            ("untagged missing", slice_spec(owns=["../missing-o.ts"]), ["OUTSIDE_ROOT"]),
+            ("existing absolute", slice_spec(owns=[str(outside)]), ["OUTSIDE_ROOT"]),
+            ("symbol", slice_spec(owns=["src/a.ts"], symbols=[symbol]), ["OUTSIDE_ROOT"]),
+            ("read", slice_spec(owns=["src/a.ts"], reads=[str(outside)]), []),
+            ("inside via parent", slice_spec(owns=["src/../src/a.ts"]), []),
+        ):
+            with self.subTest(name):
+                _, report = self.run_preflight(plan_text([spec]))
+                self.assertEqual(self.codes(report), expected)
+
+    def test_allow_root_permits_only_the_named_folder(self):
+        named, other = Path(self._plans.name) / "named", Path(self._plans.name) / "other"
+        named.mkdir()
+        other.mkdir()
+
+        def run(owned, allowed):
+            return subprocess.run(
+                [sys.executable, str(SCRIPT), "--root", str(self.root), "--allow-root", str(allowed), "-"],
+                input=plan_text([slice_spec(owns=[f"[NEW] {owned}"])]), capture_output=True, text=True, encoding="utf-8",
+            )
+
+        proc = run(named / "x.ts", named)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        proc = run(other / "x.ts", named)
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertEqual(self.codes(json.loads(proc.stdout)), ["OUTSIDE_ROOT"])
+        proc = run(named / "x.ts", named / "absent")
+        self.assertEqual((proc.returncode, proc.stdout), (2, ""))
 
 
 if __name__ == "__main__":

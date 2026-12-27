@@ -1,3 +1,4 @@
+import { editTargets, OwnershipGuard } from "./ownership";
 import { startSwarmServer } from "./server";
 import { extractAgentTarget, parseObject, parseScreenshots, SwarmStore } from "./state";
 import type { ExtensionAPI, ExtensionContext, ExtensionEventName, SwarmServerHandle } from "./types";
@@ -16,6 +17,7 @@ const store = new SwarmStore({
 		if (autoStart !== "suppressed" && idleStoppedAtTasks === null) autoStart = "pending";
 	},
 });
+const ownership = new OwnershipGuard();
 
 type Task = Parameters<typeof describeTask>[0];
 
@@ -227,6 +229,20 @@ function recordSpawns(input: object, ids?: Array<string | undefined>): boolean {
 		tasks.map((task, i) => ({ ...task, name: ids?.[i] ?? task.name, description: describeTask(task) })),
 	);
 	return true;
+}
+
+function registerOwnership(input: unknown, cwd: string, progress?: unknown[]): void {
+	if (!isRecord(input) || !Array.isArray(input.tasks)) return;
+	for (let i = 0; i < input.tasks.length; i++) {
+		const task: unknown = input.tasks[i];
+		if (!isRecord(task) || typeof task.task !== "string") continue;
+		if (progress) {
+			const entry = progress[i];
+			if (isRecord(entry) && typeof entry.id === "string" && entry.id) ownership.register(entry.id, task.task, cwd);
+		} else if (typeof task.name === "string" && task.name) {
+			ownership.registerPending(task.name, task.task, cwd);
+		}
+	}
 }
 
 function recordAgentWrite(input: object, from: string, tag: "info" | "owner-edit"): string | undefined {
@@ -552,14 +568,39 @@ export default function ompSwarmExtension(
 		}
 	});
 
+	pi.on("tool_call", (event, ctx) => {
+		try {
+			if (ctx.agent?.kind === "sub") ownership.markRunning(ctx.agent.id);
+			if (event.toolName === "task") {
+				registerOwnership(event.input, ctx.cwd ?? ".");
+				return undefined;
+			}
+			const paths = editTargets(event.toolName, event.input);
+			if (!paths.length) return undefined;
+			const conflict = ownership.conflict(ctx.agent?.id ?? store.getMainId(), paths, ctx.cwd ?? ".");
+			if (conflict) {
+				const { path, owner } = conflict;
+				return { block: true, reason: `omp-swarm: \`${path}\` is owned by running slice \`${owner}\`. Message it with \`write agent://${owner}\` instead of editing the file.` };
+			}
+		} catch { /* A guard error must never block a tool call. */ }
+		return undefined;
+	});
+
 	observe("tool_result", (event, ctx) => {
 		refreshModel(ctx);
 		if (ctx.agent) store.noteActivity(ctx.agent.id);
 		if (typeof event.toolCallId === "string") store.resumeStalls(`tool:${event.toolCallId}`);
+		if (event.toolName === "task" && event.isError !== true &&
+			isRecord(event.details) && Array.isArray(event.details.progress)) {
+			registerOwnership(event.input, ctx.cwd ?? ".", event.details.progress);
+		}
 		const text = readText(event.content);
 		if (!text) return;
 		if (returnsTaskResults(event.toolName, event.input)) {
-			for (const failure of readTaskFailures(text)) store.failSpawn(failure.id, failure.text);
+			for (const failure of readTaskFailures(text)) {
+				ownership.release(failure.id);
+				store.failSpawn(failure.id, failure.text);
+			}
 		}
 		recordScreenshots(ctx.agent?.id ?? store.getMainId(), text);
 	});
@@ -582,6 +623,7 @@ export default function ompSwarmExtension(
 	observe("retry_fallback_succeeded", (event, ctx) => refreshModel(ctx, bareModelId(event.model)));
 
 	observe("agent_end", (event, ctx) => {
+		if (ctx.agent?.kind === "sub") ownership.release(ctx.agent.id);
 		refreshModel(ctx);
 		const agent = ctx.agent;
 		const messages = event.messages;
@@ -604,8 +646,11 @@ export default function ompSwarmExtension(
 
 	observe("session_shutdown", (_event, ctx) => {
 		if (ctx.agent) store.resumeStallsFor(ctx.agent.id);
-		if (ctx.agent?.kind === "sub") store.retireMember(ctx.agent.id);
-		else if (ctx.agent?.kind === "main") {
+		if (ctx.agent?.kind === "sub") {
+			ownership.release(ctx.agent.id);
+			store.retireMember(ctx.agent.id);
+		} else if (ctx.agent?.kind === "main") {
+			ownership.clear();
 			stopStallTimer();
 			stopServer();
 		}

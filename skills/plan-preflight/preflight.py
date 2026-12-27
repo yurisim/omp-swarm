@@ -141,6 +141,9 @@ def extract_slices(text: str) -> tuple[list[tuple[dict[str, Any], int]], list[di
 def validate_slices(
     slices: list[tuple[dict[str, Any], int]],
 ) -> tuple[list[tuple[dict[str, Any], int]], list[dict[str, Any]]]:
+    def non_blank(value: object) -> bool:
+        return isinstance(value, str) and bool(strip_tag(value)[1])
+
     valid: list[tuple[dict[str, Any], int]] = []
     diagnostics: list[dict[str, Any]] = []
     seen: set[str] = set()
@@ -155,21 +158,22 @@ def validate_slices(
         else:
             seen.add(sid)
         for field in ("agent", "acceptance"):
-            if not isinstance(spec.get(field), str):
-                errors.append(f"{field} must be a string")
-        for field in ("owns", "reads", "tests"):
+            if not non_blank(spec.get(field)):
+                errors.append(f"{field} must be a non-empty string")
+        for field in ("owns", "reads", "tests", "invariants"):
             values = spec.get(field)
-            if not isinstance(values, list) or not all(isinstance(value, str) for value in values):
-                errors.append(f"{field} must be a list of strings")
+            if not isinstance(values, list) or not all(non_blank(value) for value in values):
+                errors.append(f"{field} must be a list of non-empty strings")
+        agent, owns = spec.get("agent"), spec.get("owns")
+        if isinstance(owns, list) and not owns and not (isinstance(agent, str) and agent.strip() == "task"):
+            errors.append("owns must not be empty unless agent is task")
         symbols = spec.get("symbols")
         if not isinstance(symbols, list) or not all(
             isinstance(symbol, dict)
-            and all(isinstance(symbol.get(field), str) for field in ("path", "name", "signature"))
+            and all(non_blank(symbol.get(field)) for field in ("path", "name", "signature", "contract"))
             for symbol in symbols
         ):
-            errors.append("symbols must be a list of objects with string path, name, and signature")
-        if not isinstance(spec.get("invariants"), list):
-            errors.append("invariants must be a list")
+            errors.append("symbols must be a list of objects with non-empty path, name, signature, and contract")
         coupling = spec.get("coupling", "")
         if not isinstance(coupling, str):
             errors.append("coupling must be a string")
@@ -189,9 +193,9 @@ def validate_slices(
 def path_entries(spec: dict[str, Any]):
     for field in ("owns", "reads"):
         for value in spec[field]:
-            yield field, *normalize_path(value)
+            yield field, *strip_tag(value)
     for symbol in spec["symbols"]:
-        yield "symbols", *normalize_path(symbol["path"])
+        yield "symbols", *strip_tag(symbol["path"])
 
 
 def word_pattern(segment: str) -> re.Pattern[str]:
@@ -227,11 +231,13 @@ def references(root: Path, ident: str) -> set[str]:
     return found
 
 
-def check_slices(slices: list[tuple[dict[str, Any], int]], root: Path) -> list[dict[str, Any]]:
-    internal_url = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
+def check_slices(slices: list[tuple[dict[str, Any], int]], root: Path, allowed_roots: list[Path]) -> list[dict[str, Any]]:
+    internal_url = re.compile(r"^(?:\.[\\/])?[A-Za-z][A-Za-z0-9+.-]*:[\\/]{2}")
     dotted_test_id = re.compile(r"[A-Za-z_]\w*(\.[A-Za-z_]\w*)+")
-    new_paths: set[str] = set()
-    owners: dict[str, dict[str, int]] = {}
+    write_roots = (root, *allowed_roots)
+    outside: set[Path] = set()
+    new_paths: set[Path] = set()
+    owners: dict[Path, dict[str, int]] = {}
     wave_owners: dict[int, list[tuple[str, Path, str]]] = {}
     accounted: set[Path] = set()
     resolved: dict[str, Path] = {}
@@ -242,7 +248,7 @@ def check_slices(slices: list[tuple[dict[str, Any], int]], root: Path) -> list[d
 
     def resolve(value: str) -> Path:
         if value not in resolved:
-            resolved[value] = resolve_path(root, value)
+            resolved[value] = resolve_path(root, value.replace("\\", "/"))
         return resolved[value]
 
     for spec, line in slices:
@@ -252,14 +258,17 @@ def check_slices(slices: list[tuple[dict[str, Any], int]], root: Path) -> list[d
         for field, is_new, path in path_entries(spec):
             if field == "reads" and internal_url.match(path):
                 continue
-            if is_new:
-                new_paths.add(path)
             target = resolve(path)
+            if field != "reads" and not any(target.is_relative_to(folder) for folder in write_roots):
+                outside.add(target)
+                continue
+            if is_new:
+                new_paths.add(target)
             accounted.add(target)
             if field == "owns":
-                if path not in owners:
-                    owners[path] = {}
-                owners[path][sid] = line
+                if target not in owners:
+                    owners[target] = {}
+                owners[target][sid] = line
                 for other_path, other_target, other_id in earlier_owners:
                     if target.is_relative_to(other_target) or other_target.is_relative_to(target):
                         diagnostics.append(diagnostic(
@@ -284,18 +293,26 @@ def check_slices(slices: list[tuple[dict[str, Any], int]], root: Path) -> list[d
         sid = spec["id"]
         symbol_diagnostics: list[dict[str, Any]] = []
         caller_diagnostics: list[dict[str, Any]] = []
-        checked_new_reads: set[str] = set()
+        checked_new_reads: set[Path] = set()
         for field, is_new, path in path_entries(spec):
             if field == "reads" and internal_url.match(path):
                 continue
-            if not is_new and path not in new_paths and not resolve(path).exists():
+            target = resolve(path)
+            if field != "reads" and target in outside:
+                diagnostics.append(diagnostic(
+                    "OUTSIDE_ROOT", sid, line,
+                    f"{field} path `{path}` is outside the repository; plan that work in its own repository, "
+                    "or pass --allow-root for a folder the user named",
+                ))
+                continue
+            if not is_new and target not in new_paths and not target.exists():
                 diagnostics.append(diagnostic(
                     "PATH_MISSING", sid, line,
                     f"{field} path `{path}` does not exist (tag it [NEW] if the plan creates it)",
                 ))
-            if field == "reads" and path in new_paths and path in owners and path not in checked_new_reads:
-                checked_new_reads.add(path)
-                for owner_id, owner_line in owners[path].items():
+            if field == "reads" and target in new_paths and target in owners and target not in checked_new_reads:
+                checked_new_reads.add(target)
+                for owner_id, owner_line in owners[target].items():
                     if owner_id != sid and owner_line >= line:
                         diagnostics.append(diagnostic(
                             "NEW_READ_ORDER", sid, line,
@@ -303,11 +320,11 @@ def check_slices(slices: list[tuple[dict[str, Any], int]], root: Path) -> list[d
                             f"move `{sid}` to a later wave or create the file in wave 0",
                         ))
         for symbol in spec["symbols"]:
-            path_is_new, path = normalize_path(symbol["path"])
+            path_is_new, path = strip_tag(symbol["path"])
             name_is_new, name = strip_tag(symbol["name"])
-            if name_is_new or path_is_new or path in new_paths:
-                continue
             target = resolve(path)
+            if name_is_new or path_is_new or target in new_paths or target in outside:
+                continue
             if not target.exists():
                 continue
             segments = [piece.split("(", 1)[0] for piece in re.split(r"[.#:]+", name)]
@@ -364,6 +381,7 @@ def main(argv: list[str] | None = None) -> int:
     sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", help="repository root (defaults to the current git root or cwd)")
+    parser.add_argument("--allow-root", action="append", default=[], metavar="DIR", help="also allow writes under DIR")
     parser.add_argument("plan", help="plan file, or - to read UTF-8 from stdin")
     args = parser.parse_args(argv)
     try:
@@ -371,10 +389,20 @@ def main(argv: list[str] | None = None) -> int:
     except OSError as error:
         parser.error(f"cannot read plan {args.plan!r}: {error}")
     root = find_root(args.root)
+    allowed_roots: list[Path] = []
+    for value in args.allow_root:
+        try:
+            folder = resolve_path(root, value)
+            is_directory = folder.is_dir()
+        except (OSError, RuntimeError) as error:
+            parser.error(f"cannot resolve --allow-root {value!r}: {error}")
+        if not is_directory:
+            parser.error(f"--allow-root {value!r} is not an existing directory")
+        allowed_roots.append(folder)
     extracted, diagnostics = extract_slices(data.decode("utf-8", errors="replace"))
     slices, validation_diagnostics = validate_slices(extracted)
     diagnostics.extend(validation_diagnostics)
-    diagnostics.extend(check_slices(slices, root))
+    diagnostics.extend(check_slices(slices, root, allowed_roots))
     report = {
         "verdict": "fail" if diagnostics else "pass",
         "root": root.as_posix(),

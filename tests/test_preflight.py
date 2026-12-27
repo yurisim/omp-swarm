@@ -166,6 +166,19 @@ class PreflightTest(unittest.TestCase):
                 code, report = self.run_preflight(plan_text([slice_spec(owns=["src/a.ts"], symbols=[changed])]))
                 self.assertEqual((code, report["verdict"], report["diagnostics"]), (0, "pass", []))
 
+    def test_documentation_mentions_are_not_callers(self):
+        for path in ("docs/PLAN.md", "notes.txt", "docs/api.RST"):
+            self.write(path, "Change add to take strings.\n")
+        self.write("src/b.ts", "import { add } from './a';\nexport const three = add(1, 2);\n")
+        changed = {"path": "src/a.ts", "name": "add", "signature": "add(a: string): string", "contract": "c"}
+        for use_git in (False, True):
+            with self.subTest(git=use_git):
+                if use_git:
+                    subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+                code, report = self.run_preflight(plan_text([slice_spec(owns=["src/a.ts"], symbols=[changed])]))
+                self.assertEqual((code, self.codes(report)), (1, ["UNLISTED_CALLER"]))
+                self.assertIn("src/b.ts", report["diagnostics"][0]["detail"])
+
     def test_missing_waves_section_and_bad_json_fail(self):
         code, report = self.run_preflight("# Plan\n\n## Context\n\nnothing\n")
         self.assertEqual((code, self.codes(report)), (1, ["BAD_SPEC"]))

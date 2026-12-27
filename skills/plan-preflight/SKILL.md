@@ -21,7 +21,7 @@ Use `<skill-dir>` even when a project file names another install path ending in 
 | `PATH_MISSING` | an untagged `owns`/`reads`/`symbols[].path` entry does not exist (a `reads` entry that is an internal URL such as `local://` or `skill://` is skipped) |
 | `NEW_READ_ORDER` | a slice reads a `[NEW]` path that a different slice in the same or a later wave block creates in its `owns` |
 | `SYMBOL_MISSING` | a segment of an untagged symbol `name` (split on `.`, `#`, `:`) does not appear as a word in its file |
-| `UNLISTED_CALLER` | a symbol's `signature` is not in its file verbatim (whitespace-normalized), so the plan changes it, and a file referencing its last name segment (`git grep -w`) is in no slice's `owns`, `reads`, `symbols[].path`, or `tests` file |
+| `UNLISTED_CALLER` | a symbol's `signature` is not in its file verbatim (whitespace-normalized), so the plan changes it, and a file other than `.md`, `.txt` or `.rst` that references its last name segment (`git grep -w`) is in no slice's `owns`, `reads`, `symbols[].path`, or `tests` file |
 | `WIDE_SLICE` | a slice's `owns` has 4 or more entries (files, directories, and `[NEW]` paths each count as one) and the slice has no non-blank `coupling` string |
 
 ## Tagging

@@ -222,6 +222,46 @@ class SessionMetricsTest(unittest.TestCase):
         run, = self.runs()
         self.assertEqual(run.get("fallbacks"), {"synth": 2, "reviewer": 1, "other": 1})
 
+    def test_json_string_task_list_is_counted(self):
+        tasks = json.dumps([{"name": "S1", "agent": "synth"}, {"name": "S2", "agent": "synth"}])
+        self.session(
+            "run",
+            assistant(call("task", tasks=tasks)),
+            assistant(call("task", tasks="not json")),
+            assistant(call("task", tasks=["not an object"])),
+        )
+        self.transcript("run/S2.jsonl", assistant(cost=0.5))
+
+        run, = self.runs()
+        self.assertEqual(run["synth_slices"], 2)
+        self.assertEqual(run["cost"]["synth"], 0.5)
+
+    def test_parallelism_and_slice_outcomes(self):
+        def at(minute, *calls):
+            return dict(assistant(*calls), timestamp=f"2026-11-17T02:{minute:02}:00Z")
+
+        names = ("S1", "S2", "S3")
+        self.session("run", assistant(call("task", tasks=[
+            *({"name": name, "agent": "synth"} for name in names),
+            {"name": "Review", "agent": "adversarial-reviewer"},
+        ])))
+        conflict = {"edits": [], "planDeviations": [], "specConflict": ["SPEC_CONFLICT: a.ts:1 x"]}
+        clean = {"edits": ["a.ts"], "planDeviations": [], "specConflict": []}
+        deviated = {"edits": ["b.ts"], "planDeviations": ["used a Map"], "specConflict": []}
+        self.transcript("run/S1.jsonl", at(0, call("yield", data=conflict)), at(10, call("yield", data=clean)))
+        self.transcript("run/S2.jsonl", at(5), at(15, call("yield", data=json.dumps(deviated))))
+        self.transcript("run/S3.jsonl", at(30), at(35, call("yield", error="stopped"), call("yield", data="not json")))
+        self.transcript("run/Review.jsonl", at(0), at(59))
+
+        run, = self.runs()
+        self.assertEqual((run.get("synth_seconds"), run.get("synth_wall_seconds")), (1500, 1200))
+        self.assertEqual(run.get("parallelism"), 1.25)
+        self.assertEqual(run.get("slice_outcomes"), {"conflict": 1, "deviated": 1})
+        lines = self.run_script(json_output=False).stdout.splitlines()
+        for line in lines[1:]:
+            row = dict(zip(lines[0].split("\t"), line.split("\t")))
+            self.assertEqual((row.get("PARALLEL"), row.get("CONFLICTS"), row.get("DEVIATED")), ("1.25", "1", "1"))
+
     def test_text_table_reports_plan_cost_and_fallback_totals(self):
         later = "2026-11-17T02:00:00Z"
         for name, started, cost, agent in (("first", START, 2.0, "synth"), ("second", later, 3.5, "scout")):
@@ -244,7 +284,7 @@ class SessionMetricsTest(unittest.TestCase):
             lines[0],
             "STARTED\tMAIN_TURNS\tSYNTH_SLICES\tTURNS/SLICE\tSYNTH_LINES\tEMPTY_WAITS\tCOMPLETED_WAITS\t"
             "MAIN_COST\tPLAN_COST\tSYNTH_COST\tMAIN_COST_SHARE\tSHELL_WRITE_LINES\t"
-            "SLOW_FINDINGS\tALT_FINDINGS\tFALLBACKS\tSMALL",
+            "SLOW_FINDINGS\tALT_FINDINGS\tFALLBACKS\tPARALLEL\tCONFLICTS\tDEVIATED\tSMALL",
         )
         columns = lines[0].split("\t")
         rows = [dict(zip(columns, line.split("\t"))) for line in lines[1:]]

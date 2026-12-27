@@ -5,6 +5,7 @@ import json
 import re
 import sys
 from collections.abc import Iterator
+from datetime import datetime
 from pathlib import Path
 from typing import BinaryIO
 
@@ -39,6 +40,42 @@ def _calls(message: dict) -> Iterator[dict]:
     for item in message.get("content", []):
         if item.get("type") == "toolCall":
             yield item
+
+
+def _task_items(arguments: dict) -> list[dict]:
+    tasks = arguments.get("tasks", [])
+    if isinstance(tasks, str):
+        try:
+            tasks = json.loads(tasks)
+        except json.JSONDecodeError:
+            return []
+    return [item for item in tasks if isinstance(item, dict)] if isinstance(tasks, list) else []
+
+
+def _yield_data(arguments: dict) -> dict:
+    data = arguments.get("data")
+    if isinstance(data, str):
+        try:
+            data = json.loads(data)
+        except json.JSONDecodeError:
+            return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _wall_seconds(intervals: list[tuple[float, float]]) -> float:
+    if not intervals:
+        return 0.0
+    ordered = sorted(intervals)
+    total = 0.0
+    start, end = ordered[0]
+    for next_start, next_end in ordered[1:]:
+        if next_start <= end:
+            if next_end > end:
+                end = next_end
+        else:
+            total += end - start
+            start, end = next_start, next_end
+    return total + (end - start)
 
 
 def _path_kind(path: str) -> str | None:
@@ -131,29 +168,64 @@ def _read_review(path: Path, review: dict) -> None:
 
 
 def _collect_agents(directory: Path, agents: dict[str, str], run: dict) -> None:
+    intervals: list[tuple[float, float]] = []
     for transcript in directory.rglob("*.jsonl"):
         if transcript.name == "changes.jsonl" or not transcript.is_file():
             continue
         role, variant = _agent_role(transcript.relative_to(directory), agents)
         cost, tokens, lines = 0, 0, 0
+        first_ts = last_ts = None
+        had_conflict = had_deviation = False
         with transcript.open("rb") as source:
             for record in _records(source):
-                if record.get("type") != "message" or record["message"].get("role") != "assistant":
+                if record.get("type") != "message":
+                    continue
+                if role == "synth":
+                    timestamp = record.get("timestamp")
+                    if isinstance(timestamp, str):
+                        try:
+                            seconds = datetime.fromisoformat(timestamp.replace("Z", "+00:00")).timestamp()
+                        except ValueError:
+                            seconds = None
+                        if seconds is not None:
+                            first_ts = seconds if first_ts is None or seconds < first_ts else first_ts
+                            last_ts = seconds if last_ts is None or seconds > last_ts else last_ts
+                if record["message"].get("role") != "assistant":
                     continue
                 message = record["message"]
                 turn_cost, turn_tokens = _usage(message)
                 cost += turn_cost
                 tokens += turn_tokens
                 for call in _calls(message):
-                    lines += sum(count for _, count in _added_lines(call["name"], call.get("arguments", {})))
+                    arguments = call.get("arguments", {})
+                    lines += sum(count for _, count in _added_lines(call["name"], arguments))
+                    if role == "synth" and call["name"] == "yield":
+                        data = _yield_data(arguments)
+                        if data.get("specConflict"):
+                            had_conflict = True
+                        if data.get("planDeviations"):
+                            had_deviation = True
         run["cost"][role] += cost
         run["output_tokens"][role] += tokens
         run["lines"]["synth" if role == "synth" else "other"] += lines
+        if role == "synth":
+            if first_ts is not None and last_ts is not None:
+                # Idle time before a follow-up counts as active.
+                intervals.append((first_ts, last_ts))
+            run["slice_outcomes"]["conflict"] += had_conflict
+            run["slice_outcomes"]["deviated"] += had_deviation
         if variant:
             review = run["review"][variant]
             review["cost"] += cost
             if transcript.stem != "__advisor":
                 _read_review(transcript.with_suffix(".md"), review)
+    synth_seconds = sum(end - start for start, end in intervals)
+    synth_wall_seconds = _wall_seconds(intervals)
+    run.update(
+        synth_seconds=synth_seconds,
+        synth_wall_seconds=synth_wall_seconds,
+        parallelism=synth_seconds / synth_wall_seconds if synth_wall_seconds else 0,
+    )
 
 
 def _collect_main(records: Iterator[dict], header: dict) -> tuple[dict, dict[str, str]]:
@@ -168,6 +240,7 @@ def _collect_main(records: Iterator[dict], header: dict) -> tuple[dict, dict[str
         "waits": dict.fromkeys(("empty", "completed", "other"), 0),
         "main_shell_file_write_lines": 0,
         "review": {variant: dict.fromkeys(("runs", "crit", "warn", "cost"), 0) for variant in REVIEW_VARIANTS.values()},
+        "slice_outcomes": dict.fromkeys(("conflict", "deviated"), 0),
     }
     agents = {}
     fallback_ids = set()
@@ -222,10 +295,13 @@ def _collect_main(records: Iterator[dict], header: dict) -> tuple[dict, dict[str
             name, arguments = call["name"], call.get("arguments", {})
             if name == "task":
                 slices = 0
-                for item in arguments.get("tasks", []):
-                    agent = item.get("agent", "task")
-                    if item.get("name"):
-                        agents[item["name"]] = agent
+                for item in _task_items(arguments):
+                    agent = item.get("agent")
+                    if not isinstance(agent, str):
+                        agent = "task"
+                    task_name = item.get("name")
+                    if isinstance(task_name, str) and task_name:
+                        agents[task_name] = agent
                     slices += agent == "synth"
                 run["synth_slices"] += slices
             elif name in ("bash", "eval"):
@@ -273,12 +349,17 @@ def collect(root: Path, since: str | None = None, until: str | None = None, proj
 
 
 def _text_row(started: str, metrics: tuple, small: str) -> str:
-    turns, slices, synth_lines, empty, completed, main, plan, synth, cost, write_lines, slow, alt, fallbacks, _ = metrics
+    (
+        turns, slices, synth_lines, empty, completed, main, plan, synth, cost, write_lines,
+        slow, alt, fallbacks, synth_seconds, synth_wall, conflicts, deviated, _,
+    ) = metrics
     turns_per_slice = turns / slices if slices else 0
     main_share = main / cost if cost else 0
+    parallel = synth_seconds / synth_wall if synth_wall else 0
     return (
         f"{started}\t{turns}\t{slices}\t{turns_per_slice:.1f}\t{synth_lines}\t{empty}\t{completed}\t"
-        f"{main:.2f}\t{plan:.2f}\t{synth:.2f}\t{main_share:.1%}\t{write_lines}\t{slow}\t{alt}\t{fallbacks}\t{small}"
+        f"{main:.2f}\t{plan:.2f}\t{synth:.2f}\t{main_share:.1%}\t{write_lines}\t{slow}\t{alt}\t{fallbacks}\t"
+        f"{parallel:.2f}\t{conflicts}\t{deviated}\t{small}"
     )
 
 
@@ -286,16 +367,18 @@ def _print_text(runs: list[dict]) -> None:
     print(
         "STARTED\tMAIN_TURNS\tSYNTH_SLICES\tTURNS/SLICE\tSYNTH_LINES\tEMPTY_WAITS\tCOMPLETED_WAITS\t"
         "MAIN_COST\tPLAN_COST\tSYNTH_COST\tMAIN_COST_SHARE\tSHELL_WRITE_LINES\t"
-        "SLOW_FINDINGS\tALT_FINDINGS\tFALLBACKS\tSMALL"
+        "SLOW_FINDINGS\tALT_FINDINGS\tFALLBACKS\tPARALLEL\tCONFLICTS\tDEVIATED\tSMALL"
     )
-    totals = (0,) * 14
+    totals = (0,) * 18
     for run in runs:
         slow, alt = run["review"]["slow"], run["review"]["alt"]
         metrics = (
             run["main_turns"], run["synth_slices"], run["lines"]["synth"], run["waits"]["empty"],
             run["waits"]["completed"], run["cost"]["main"], run["plan"]["cost"], run["cost"]["synth"],
             run["cost_total"], run["main_shell_file_write_lines"], slow["crit"] + slow["warn"],
-            alt["crit"] + alt["warn"], sum(run["fallbacks"].values()), run["small_run"],
+            alt["crit"] + alt["warn"], sum(run["fallbacks"].values()), run["synth_seconds"],
+            run["synth_wall_seconds"], run["slice_outcomes"]["conflict"], run["slice_outcomes"]["deviated"],
+            run["small_run"],
         )
         print(_text_row(run["started"], metrics, "small" if run["small_run"] else "-"))
         totals = tuple(a + b for a, b in zip(totals, metrics))

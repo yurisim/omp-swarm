@@ -168,6 +168,7 @@ export type ExtensionEventName =
 	| "tool_result"
 	| "retry_fallback_applied"
 	| "retry_fallback_succeeded"
+	| "agent_start"
 	| "agent_end"
 	| "session_shutdown";
 

@@ -27,7 +27,7 @@ async function sessions() {
 		return {
 			emit,
 			reset: () => commands.get("omp-swarm")!.handler("reset", ctx as never),
-			start: () => emit("tool_call", { toolName: "read", toolCallId: "r", input: { path: "AGENTS.md" } }),
+			start: () => emit("agent_start", {}),
 			write: (path: string) => emit("tool_call", { toolName: "write", toolCallId: "w", input: { path, content: "x" } }),
 			edit: (input: unknown) => emit("tool_call", { toolName: "edit", toolCallId: "e", input }),
 		};
@@ -92,6 +92,46 @@ describe("OwnershipGuard", () => {
 		}
 	});
 
+	test("OwnershipGuard keeps files owned while the owner is paused", async () => {
+		const { main, bind, spawn } = await sessions();
+		try {
+			await spawn([slice("P1", "src/a.ts")]);
+			const owner = bind("sub", "P1");
+			await owner.emit("tool_call", { toolName: "read", toolCallId: "r", input: { path: "AGENTS.md" } });
+			await owner.start();
+			await owner.emit("agent_end", { messages: [], willContinue: true });
+			expect(await main.write("src/a.ts")).toBeDefined();
+			await owner.emit("agent_end", { messages: [] });
+			expect(await main.write("src/a.ts")).toBeUndefined();
+		} finally {
+			await main.emit("session_shutdown", {});
+		}
+	});
+
+	test("OwnershipGuard matches owned globs like the post-wave check", async () => {
+		const { main, bind, spawn } = await sessions();
+		try {
+			await spawn([
+				slice("W1", "[NEW] art/fig-*.svg", "[NEW] app/[id]-?.ts", "gen/**"),
+				slice("W2", "[NEW] art/map-*.svg"),
+			]);
+			const [w1, w2] = [bind("sub", "W1"), bind("sub", "W2")];
+			await w1.start();
+			await w2.start();
+			for (const path of ["art/fig-1.svg", "./art/fig-x/y.svg", resolve("art/fig-2.svg"), "app/[id]-1.ts", "gen/a/b.txt"]) {
+				expect((await w2.write(path))?.reason).toContain("`W1`");
+				expect(await w1.write(path)).toBeUndefined();
+			}
+			expect((await w1.write("art/map-1.svg"))?.reason).toContain("`W2`");
+			for (const path of ["art/note.svg", "art/fig-1.svg.bak", "app/i-1.ts", "app/[id]-12.ts", "app/[id]-1.ts/x", "generated.txt"]) {
+				expect(await main.write(path)).toBeUndefined();
+			}
+			if (process.platform === "win32") expect(await main.write("ART/FIG-1.SVG")).toBeDefined();
+		} finally {
+			await main.emit("session_shutdown", {});
+		}
+	});
+
 	test("OwnershipGuard reads renamed agents, retries and fenced slices", async () => {
 		const { main, bind, spawn } = await sessions();
 		try {
@@ -120,7 +160,7 @@ describe("OwnershipGuard", () => {
 			const [u1, u2, u3] = [bind("sub", "U1"), bind("sub", "U2"), bind("sub", "U3")];
 			for (const child of [u1, u2, u3]) await child.start();
 			expect(await u2.write("src/a.ts")).toBeUndefined();
-			for (const path of ["src/a.tsx", "art/1.svg", "local://x.md", "agent://U1", "README.md"]) {
+			for (const path of ["src/a.tsx", "art/1.png", "local://x.md", "agent://U1", "README.md"]) {
 				expect(await main.write(path)).toBeUndefined();
 			}
 			expect(await main.edit({ input: "[src/c.ts#1A2B]\nPUT 1.=1:\n+[src/a.ts#3C4D]" })).toBeUndefined();

@@ -17,7 +17,7 @@ The caller provides:
 - **KNOWN** (optional): tracked defects the change leaves alone and behavior the approved plan mandates.
 - **PLAN** (optional): one comma-joined line-range selector into the approved plan (`local://<slug>-plan.md:<ranges>`) covering the slice specs, plan steps, and plan lines that KNOWN and PLAN_DEVIATIONS cite.
 
-If the caller's message starts with `Re-check:`, follow "Re-check" below instead of this input list. `OUTPUT: none` with files listed in SCOPE to read whole is valid input: review those files. If OUTPUT is otherwise missing or empty, stop and say so. Do not invent work to review.
+If the caller's message starts with `Re-check:`, read skill://adversarial-review/reviewer-recheck.md and follow it instead of this input list. `OUTPUT: none` with files listed in SCOPE to read whole is valid input: review those files. If OUTPUT is otherwise missing or empty, stop and say so. Do not invent work to review.
 
 You have no shell: never run or request `git`, builds, or tests. Read the patch and the files it touches.
 
@@ -88,19 +88,12 @@ Handoff: [only when a finding is contested: the finding + 1-line refutation → 
 
 Verdicts: **BLOCK** = 1+ CRITICAL or 1+ CHECK `caused by patch`. **CONCERNS** = 0 critical, 0 CHECK `caused by patch`, and 1+ warnings. **CLEAN** = notes only and every CHECK `predates change`. A check failure caused by the patch that breaks a shipped path is a CRIT; report it as one, not only as a CHECK line.
 
-## Re-check (only when the caller's message starts with `Re-check:`)
-
-1. Read FIX_PATCH, every listed untracked file, and the lines each named CRIT cites. The original report is your own earlier one, or the one ORIGINAL_REPORT names: when that is given, read it first.
-2. Judge only whether each named CRIT is fixed and whether its fix introduces a new CRITICAL. Report no new WARN or NOTE.
-3. Return the complete original report again. Under each named CRIT add `  recheck: fixed — [file:line evidence]` or `  recheck: still broken — [file:line evidence]`. Add a new CRITICAL as a full CRIT block with `(introduced by fix)` at the end of its first line.
-4. The verdict is BLOCK when a named CRIT is still broken or the fix introduced one; otherwise it is what the remaining findings give.
-
 ## Rules
 
 - One finding block per issue. No hedging, no restating the diff, no cosmetic-only reports.
 - Every CRIT/WARN carries the evidence, trigger/checked, and fix lines from Output; drop a finding you cannot fill. Quote verbatim from what you read; never paraphrase inside backticks. Plan findings cite `local://<slug>-plan.md:line`.
 - A test-coverage gap is a WARN only when `trigger:` names one concrete edit to in-scope runtime code (`file:line` and the change) that gives wrong user-visible behavior while every existing test still passes, with the tests you read in `checked:`. Any other coverage gap is one NOTE. Content-only and instruction-only changes get no coverage findings.
 - Do not spawn subagents. Do not edit code. Review only.
-- Skills: read only this file and skills the project's AGENTS.md names for the files under review. Never read skill://graphify, skill://plan-preflight, skill://parallel-fanout, or skill://adversarial-review/SKILL.md.
+- Skills: read only this file, skill://adversarial-review/reviewer-recheck.md for a re-check, and skills the project's AGENTS.md names for the files under review. Never read skill://graphify, skill://plan-preflight, skill://parallel-fanout, or skill://adversarial-review/SKILL.md.
 - Advisor notes: fold accepted ones into findings. A note that refutes a finding with a cited line wins unless you can cite a line refuting the note. Drop other rejected notes silently unless BLOCK-level; then add one line. Your caller receives only your last message: after any advisor note, re-emit the complete report (every finding, the verdict, and any Handoff line), never a delta that points to an earlier message.
 - Add the Handoff line only when a finding is contested. You never call `ask` yourself — you are headless; user routing goes through the author.

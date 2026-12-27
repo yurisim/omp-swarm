@@ -27,24 +27,37 @@ function resolveTarget(path: string, cwd: string): string {
 	return process.platform === "win32" ? absolute.toLowerCase() : absolute;
 }
 
-function covers(paths: string[] | undefined, target: string): boolean {
-	return paths?.some(path => target === path || target.startsWith(path.endsWith(sep) ? path : path + sep)) ?? false;
+function globPattern(absolute: string): RegExp {
+	const pattern = absolute.replace(/\*+|\?|[\\^$.[\]{}()+|]/g, token => {
+		if (token[0] === "*") return ".*";
+		if (token === "?") return ".";
+		return "\\" + token;
+	});
+	return new RegExp(`^${pattern}$`, "su");
 }
 
-function ownedPaths(task: string, cwd: string): string[] | undefined {
+function covers(paths: Array<string | RegExp> | undefined, target: string): boolean {
+	return paths?.some(path => typeof path === "string"
+		? target === path || target.startsWith(path.endsWith(sep) ? path : path + sep)
+		: path.test(target)) ?? false;
+}
+
+function ownedPaths(task: string, cwd: string): Array<string | RegExp> | undefined {
 	const slice = parseSliceJson(task) ?? parseSliceJson(firstObject(task) ?? "");
 	if (!slice) return;
-	const owned: string[] = [];
+	const owned: Array<string | RegExp> = [];
 	for (const entry of slice.owns ?? []) {
 		const path = entry.trim().replace(/^\[NEW\]/, "").trimStart();
-		if (path && !path.includes("://") && !/[*?]/.test(path)) owned.push(resolveTarget(path, cwd));
+		if (!path || path.includes("://")) continue;
+		const absolute = resolveTarget(path.replaceAll("\\", "/"), cwd);
+		owned.push(/[*?]/.test(path) ? globPattern(absolute) : absolute);
 	}
 	return owned;
 }
 
 export class OwnershipGuard {
-	private readonly owners = new Map<string, string[]>();
-	private readonly pending = new Map<string, string[]>();
+	private readonly owners = new Map<string, Array<string | RegExp>>();
+	private readonly pending = new Map<string, Array<string | RegExp>>();
 	private readonly running = new Set<string>();
 
 	register(id: string, task: string, cwd: string): void {
@@ -57,7 +70,7 @@ export class OwnershipGuard {
 		if (paths) this.pending.set(name, paths);
 	}
 
-	private findPending(id: string): string[] | undefined {
+	private findPending(id: string): Array<string | RegExp> | undefined {
 		// Try the exact name first, then names without the host's parent prefix.
 		for (;;) {
 			const paths = this.pending.get(id);
@@ -68,7 +81,7 @@ export class OwnershipGuard {
 		}
 	}
 
-	private pathsFor(id: string): string[] | undefined {
+	private pathsFor(id: string): Array<string | RegExp> | undefined {
 		const paths = this.owners.get(id) ?? this.findPending(id);
 		if (paths) return paths;
 		const requested = id.replace(/-\d+$/, "");

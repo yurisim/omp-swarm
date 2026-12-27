@@ -570,7 +570,6 @@ export default function ompSwarmExtension(
 
 	pi.on("tool_call", (event, ctx) => {
 		try {
-			if (ctx.agent?.kind === "sub") ownership.markRunning(ctx.agent.id);
 			if (event.toolName === "task") {
 				registerOwnership(event.input, ctx.cwd ?? ".");
 				return undefined;
@@ -598,7 +597,6 @@ export default function ompSwarmExtension(
 		if (!text) return;
 		if (returnsTaskResults(event.toolName, event.input)) {
 			for (const failure of readTaskFailures(text)) {
-				ownership.release(failure.id);
 				store.failSpawn(failure.id, failure.text);
 			}
 		}
@@ -622,8 +620,12 @@ export default function ompSwarmExtension(
 
 	observe("retry_fallback_succeeded", (event, ctx) => refreshModel(ctx, bareModelId(event.model)));
 
+	observe("agent_start", (_event, ctx) => {
+		if (ctx.agent?.kind === "sub") ownership.markRunning(ctx.agent.id);
+	});
+
 	observe("agent_end", (event, ctx) => {
-		if (ctx.agent?.kind === "sub") ownership.release(ctx.agent.id);
+		if (ctx.agent?.kind === "sub" && event.willContinue !== true) ownership.release(ctx.agent.id);
 		refreshModel(ctx);
 		const agent = ctx.agent;
 		const messages = event.messages;

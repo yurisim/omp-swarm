@@ -1,6 +1,6 @@
 ---
 name: adversarial-review
-description: Main-session coordinator only; subagents never load this skill (reviewer agents read only skill://adversarial-review/reviewer.md). Hostile second-opinion review, scoped to the requested change, by a reviewer from the model family that did not write the work. Use after drafting code, content, or answers (plans only on explicit user request), before merging, or when a review felt too agreeable.
+description: Main-session coordinator only; subagents never load this skill (reviewer agents read only its reviewer.md and reviewer-recheck.md). Hostile second-opinion review, scoped to the requested change, by a reviewer from the model family that did not write the work. Use after drafting code, content, or answers (plans only on explicit user request), before merging, or when a review felt too agreeable.
 ---
 
 # Adversarial Review
@@ -63,12 +63,7 @@ The returned report already includes the advisor's review (package README, "Requ
 
 - **Evidence bar:** CRITICAL proposes BLOCK only with `file:line` + repro / attack path / broken invariant. Any downgrade/dispute of a CRITICAL = Refute, stays BLOCK until user rules via `ask`.
 - **Defender step:** per finding Accept (fix it) or Refute (counter-evidence only). No silent drops, no self-granted "risk accepted". The report after handling the review has one table row per CRIT, WARN, and CHECK `caused by patch`: `reviewer | finding | fixed / refuted / user: fix / user: dismiss | where (path:line) or counter-evidence`.
-- **Cooldown:** one review pass per user request. Fixes for WARN and CHECK findings get only the checks they touch, never another review. Fixes for accepted CRITICALs also get one re-check by the reviewer that reported them:
-  1. Before the first such fix, record `FIX_BASE=$(python "<skill-dir>/gate.py" base)`.
-  2. When the fixes are in and their checks pass, run `python "<skill-dir>/gate.py" patch --label <topic>-recheck --base $FIX_BASE -- <fixed files>`.
-  3. Send each of those reviewers one `write agent://<reviewer id>`: `Re-check: <its accepted CRIT file:line headers>. FIX_PATCH: <patch path or none>. Untracked files to read whole: <list or none>. CHECKS: local://<topic>-checks.md`. Then end the turn.
-  4. If a CRITICAL is still broken, or the fix introduced a new one, stop and `ask` the user. Never run a second re-check.
-  If the reviewer cannot be reached, or its family wrote the fix, spawn one fresh reviewer of the same agent type with a model from `pick_reviewer.py`, and add `ORIGINAL_REPORT: agent://<reviewer id>` to the message.
+- **Cooldown:** one review pass per user request. Fixes for WARN and CHECK findings get only the checks they touch, never another review. Fixes for accepted CRITICALs also get one re-check by the reviewer that reported them, never a second one: read skill://adversarial-review/recheck.md before the first such fix, because it records a baseline that cannot be taken afterwards.
   A BLOCK clears when its patch-caused check passes and each of its CRITICALs is re-checked as fixed or dismissed by the user.
 - **BLOCK** (1+ CRITICAL or 1+ CHECK caused by patch, accepted or pending): fix before merge/use; never self-grant "risk accepted" on a failing check.
 - **CONCERNS** (0 CRITICAL, 0 CHECK caused by patch, 1+ accepted warnings): fix or record risk acceptance.
@@ -88,7 +83,4 @@ When skill://parallel-fanout ran the pipeline, the final review stage is the dif
 
 ## Wave-0 review
 
-When skill://parallel-fanout ran `wave0-red`, the wave-0 files (spec tests, contracts, helpers) are reviewed while wave 1 runs, as the first stage of the one review pass, routing each file to the reviewer whose model family did not write it:
-- Route **subagent-authored** wave-0 spec test files to `adversarial-reviewer` and **coordinator-written** wave-0 files (spec tests, contracts, helpers) to `adversarial-reviewer-alt`, each with a `model` picked as above. When both exist, spawn both reviewers in one `task` batch, each with only its own files under SCOPE `artifacts:` and the same OUTPUT, the wave-0 patch (`python "<skill-dir>/gate.py" patch --label <topic>-wave0 --base $BASE -- <wave-0 files>`; untracked wave-0 files in SCOPE to read whole). Pass CHECKS `.scratch/barrier/wave0-red.json`, PLAN as in Prepare step 6, and SCOPE concerns: each spec test against its slice's `symbols` and `invariants`; a wrong implementation the tests would pass; tests that contradict each other or the plan.
-- Fix accepted findings in the wave-0 files at once (directly by the coordinator for coordinator-written files, or via `write agent://<wave0-author id>` / coordinator for subagent-authored files), rerun the changed ids as `<barrier> --label wave0-red-fix --expect red -- <ids>`, record the change in `planDeviations`, and send `Wave-0 fix: <what changed>. Rerun Turn 1.` with `write agent://<id>` to every synth whose `tests` include a changed id.
-- The final stage gives `adversarial-reviewer-alt` only the coordinator-written files (or hunks) created or edited after the wave-0 patch was saved, and gives `adversarial-reviewer` the wave-1 subagent files plus any subagent wave-0 edits made after the wave-0 patch; with no coordinator-written changes after the wave-0 patch, only `adversarial-reviewer` runs, with a fresh model pick for each spawn.
+When skill://parallel-fanout ran `wave0-red`, the wave-0 files are reviewed while wave 1 runs, as the first stage of the one review pass. Read skill://adversarial-review/wave0-review.md before spawning that review, and follow its last bullet when choosing the files for the final stage.

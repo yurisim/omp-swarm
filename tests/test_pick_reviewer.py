@@ -49,7 +49,7 @@ class PickReviewerTest(unittest.TestCase):
         ranked = self.mod.rank(ROLES, reports, list(authors), list(exclude), list(avoid))
         return [item["family"] for item in ranked]
 
-    def run_main(self, roles=None, usage_output=None, usage_exit=0):
+    def run_main(self, roles=None, usage_output=None, usage_exit=0, authors=(CLAUDE,)):
         """Run main() against a real child process standing in for omp; return (exit code, stdout, stderr)."""
         outputs = {
             "config": (json.dumps({"value": ROLES}).encode() if roles is None else roles, 0),
@@ -66,7 +66,7 @@ class PickReviewerTest(unittest.TestCase):
         with (
             mock.patch.object(self.mod.shutil, "which", return_value="omp"),
             mock.patch.object(self.mod.subprocess, "run", fake_run),
-            mock.patch.object(sys, "argv", ["pick_reviewer.py", "--author", CLAUDE]),
+            mock.patch.object(sys, "argv", ["pick_reviewer.py", *(arg for author in authors for arg in ("--author", author))]),
             contextlib.redirect_stdout(out),
             contextlib.redirect_stderr(err),
         ):
@@ -79,6 +79,22 @@ class PickReviewerTest(unittest.TestCase):
         self.assertEqual(self.mod.family(GPT), "gpt")
         self.assertEqual(self.mod.family(GEMINI), "gemini")
         self.assertEqual(self.mod.family(MUSE), "muse")
+
+    def test_unrecognized_names_are_told_apart_by_role_model(self):
+        roles = {"default": "vllm/prod-a:high", "smol": "vllm/prod-b", "slow": "ollama/prod:70b", "task": "ollama/prod:8b"}
+        for author, expected in (
+            ("vllm/prod-a:high", ["ollama/prod:70b", "ollama/prod:8b", "vllm/prod-b"]),
+            ("vllm/prod-a:inherit", ["ollama/prod:70b", "ollama/prod:8b", "vllm/prod-b"]),
+            ("other/Prod-A@host/x:low", ["ollama/prod:70b", "ollama/prod:8b", "vllm/prod-b"]),
+            ("ollama/prod:8b", ["ollama/prod:70b", "vllm/prod-a:high", "vllm/prod-b"]),
+        ):
+            with self.subTest(author):
+                self.assertEqual([item["model"] for item in self.mod.rank(roles, [], [author], [], [])], expected)
+        ranked = self.mod.rank(roles, [], ["vllm/prod-a"], ["prod:70b"], ["prod:8b"])
+        self.assertEqual([item["family"] for item in ranked], ["prod-b", "prod:8b"])
+        nested = {"default": "vllm/team-a/custom", "slow": "vllm/team-b/custom:high"}
+        ranked = self.mod.rank(nested, [], ["vllm/team-a/custom:low"], [], [])
+        self.assertEqual([item["family"] for item in ranked], ["team-b/custom"])
 
     def test_author_family_is_dropped_and_rest_ranked_by_tightest_window(self):
         self.assertEqual(self.families(usage(), [CLAUDE]), ["gemini", "gpt", "muse"])
@@ -133,6 +149,16 @@ class PickReviewerTest(unittest.TestCase):
         code, out, _ = self.run_main()
         self.assertEqual(code, 0)
         self.assertEqual([item["family"] for item in json.loads(out)["candidates"]], ["gemini", "gpt", "muse"])
+
+    def test_cli_resolves_author_roles(self):
+        roles = json.dumps({"value": {"default": "vllm/prod-a", "task": "vllm/prod-b:high", "slow": "vllm/prod-c"}}).encode()
+        for author in ("@task", "@task:low"):
+            with self.subTest(author):
+                code, out, _ = self.run_main(roles=roles, authors=("vllm/prod-a", author))
+                self.assertEqual((code, [item["family"] for item in json.loads(out)["candidates"]]), (0, ["prod-c"]))
+        code, out, err = self.run_main(roles=roles, authors=("vllm/prod-a", "@smol"))
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("@smol", err)
 
     def test_cli_falls_back_to_role_order_when_usage_is_unreadable(self):
         for label, output, exit_code in [("exit", b"{}", 1), ("json", b"nope", 0), ("utf-8", b'{"reports": ["\xff"]}', 0)]:

@@ -70,6 +70,8 @@ The package names no model, only omp model roles (`modelRoles` in `~/.omp/agent/
 
 `skills/adversarial-review/pick_reviewer.py` takes one model per family from these roles, drops the families that wrote the files, and ranks the rest by the quota left in their tightest window (`omp usage`). A family that appears only in `commit`, `memory` or `tiny` is used last.
 
+Models with non-standard names (local or air-gapped servers) work too: a name without `claude`, `gemini`, `muse` or a leading `gpt` counts as its own family, so assigning different models to `default`, `task`, `smol` and `slow` is enough. The script cannot tell that two such names come from the same maker; assign models that differ.
+
 ## Project contract
 
 Each project's `AGENTS.md` carries a `Pipeline - <project> specifics` section: a barrier command (`--label`, `--expect red`, `--base`, `--full`, `-- <ids>`; writes `.scratch/barrier/<label>.json`) or an integration command for the no-barrier path, test-id format, skip markers, wave-0 red rules, slice-forbidden commands, baseline-worktree setup, KNOWN sources, and review conventions.

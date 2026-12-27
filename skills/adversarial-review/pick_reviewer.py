@@ -21,20 +21,20 @@ ROLE_ORDER = (
     "tiny",
 )
 RESERVE_ROLES = frozenset({"commit", "memory", "tiny"})
-LEADING_ALPHA = re.compile(r"[a-z]+")
+SELECTOR_SUFFIX = re.compile(r"(@[^:]*)?(:(inherit|off|minimal|low|medium|high|xhigh|max|persistent|auto))?$")
 CMD_TIMEOUT = 60
 
 
 def family(selector: str) -> str:
-    """Maker line of a model, ignoring the provider."""
-    model = selector.rsplit("/", 1)[-1].lower()
+    """Maker line of a model, ignoring the provider; the model id itself when the name shows no known maker."""
+    model_id = SELECTOR_SUFFIX.sub("", selector.strip().lower()).split("/", 1)[-1]
+    model = model_id.rsplit("/", 1)[-1]
     for name in ("claude", "gemini", "muse"):
         if name in model:
             return name
     if model.startswith("gpt"):
         return "gpt"
-    match = LEADING_ALPHA.match(model)
-    return match.group(0) if match else model
+    return model_id
 
 
 def _limit_applies(limit: dict[str, Any], fam: str, model_id: str) -> bool:
@@ -87,6 +87,26 @@ def _provider_remaining(reports: list[dict[str, Any]], provider: str, fam: str, 
     return max(account_scores) if account_scores else None
 
 
+def _role_models(raw: Any) -> list[str]:
+    """Model selectors assigned to a role; aliases and entries without a provider are skipped."""
+    entries = [entry.strip() for entry in raw.split(",")] if isinstance(raw, str) else []
+    return [entry for entry in entries if "/" in entry and not entry.startswith("@")]
+
+
+def _author_models(roles: dict[str, str], authors: list[str]) -> list[str]:
+    """Replace each @role author with the models assigned to that role."""
+    models: list[str] = []
+    for author in authors:
+        if not author.startswith("@"):
+            models.append(author)
+            continue
+        assigned = _role_models(roles.get(author[1:].split(":", 1)[0]))
+        if not assigned:
+            raise ValueError(f"no model assigned to author role {author}")
+        models.extend(assigned)
+    return models
+
+
 def rank(
     roles: dict[str, str],
     reports: list[dict[str, Any]],
@@ -99,14 +119,8 @@ def rank(
     seen_families: set[str] = set()
 
     for role in ROLE_ORDER:
-        raw = roles.get(role)
-        if not isinstance(raw, str):
-            continue
         is_reserve = role in RESERVE_ROLES
-        for entry in raw.split(","):
-            model = entry.strip()
-            if "/" not in model or model.startswith("@"):
-                continue
+        for model in _role_models(roles.get(role)):
             fam = family(model)
             if fam in seen_families:
                 continue
@@ -159,7 +173,7 @@ def main(argv: list[str] | None = None) -> int:
     """CLI entrypoint: print ranked cross-family reviewer candidates as JSON."""
     sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description="Pick a cross-family reviewer model by remaining quota.")
-    parser.add_argument("--author", action="append", required=True, help="Author model selector to exclude by family.")
+    parser.add_argument("--author", action="append", required=True, help="Author model selector or @role to exclude by family.")
     parser.add_argument("--exclude", action="append", default=[], help="Model family to exclude.")
     parser.add_argument("--avoid", action="append", default=[], help="Model family to deprioritize.")
     args = parser.parse_args(argv)
@@ -175,6 +189,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"pick_reviewer: failed to read modelRoles: {reason}", file=sys.stderr)
         return 2
     roles: dict[str, str] = roles_data["value"]
+    try:
+        authors = _author_models(roles, args.author)
+    except ValueError as exc:
+        print(f"pick_reviewer: {exc}", file=sys.stderr)
+        return 2
 
     usage_data, usage_err = _run_json([omp, "usage", "--json"])
     if usage_err is not None or not isinstance(usage_data, dict) or not isinstance(usage_data.get("reports"), list):
@@ -184,7 +203,7 @@ def main(argv: list[str] | None = None) -> int:
     else:
         reports = usage_data["reports"]
 
-    candidates = rank(roles, reports, args.author, args.exclude, args.avoid)
+    candidates = rank(roles, reports, authors, args.exclude, args.avoid)
     print(json.dumps({"candidates": candidates}, indent=2))
     return 0
 

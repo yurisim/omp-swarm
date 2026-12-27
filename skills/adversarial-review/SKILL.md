@@ -5,7 +5,7 @@ description: Main-session coordinator only; subagents never load this skill (rev
 
 # Adversarial Review
 
-Run one review pass, scoped to what the user asked for, with reviewers whose model family did not write the work they review. A family is the model's maker line (Claude, GPT, Gemini, Muse), not its provider: `antigravity/claude-opus-5-5` is Claude. A model whose name shows none of these makers (local or renamed models) is its own family, named by its model id: `vllm/prod-a` is `prod-a`.
+Run one review pass, scoped to what the user asked for, with reviewers whose model family did not write the work they review. A family is the model's maker line (such as Claude, GPT, Gemini, Muse or Qwen), not its provider: `antigravity/claude-opus-5-5` is Claude. A model whose name shows no maker (local or renamed) is its own family, named by its model id: `vllm/prod-a` is `prod-a`.
 
 Group the files by who wrote them:
 - `adversarial-reviewer-alt` takes every file the coordinator wrote or edited: wave-0 files (spec tests, contracts, helpers), inline edits (exempt small changes, JSON-free serial plans, coordinator-owned or audit fixes), and text the plan gave `sonic` verbatim. Plans and answers are written by the coordinator, so they also take this agent.

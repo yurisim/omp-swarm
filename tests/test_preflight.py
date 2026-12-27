@@ -315,6 +315,15 @@ class PreflightTest(unittest.TestCase):
         for name, first, second in (
             ("same file", "src/a.ts", "./src/a.ts"), ("folder first", "src", "src/a.ts"),
             ("folder second", "src/a.ts", "src/"), ("both new", "[NEW] src/n.ts", "[NEW] src/n.ts"),
+            ("glob first", "[NEW] art/*.svg", "[NEW] art/fig-1.svg"),
+            ("glob second", "[NEW] art/fig-1.svg", "[NEW] art/*.svg"),
+            ("two globs", "[NEW] art/a*.svg", "[NEW] art/*b.svg"),
+            ("glob crosses folders", "[NEW] art/*.svg", "[NEW] art/sub/x.svg"),
+            ("glob inside folder", "[NEW] gen/sub", "[NEW] gen/*.txt"),
+            ("glob inside dotted folder", "[NEW] gen/v1.2/", "[NEW] gen/*.txt"),
+            ("glob inside existing folder", "src", "[NEW] src/*.txt"),
+            ("glob below dotted folder", "[NEW] gen/v1.2", "[NEW] gen/v1.2/*.txt"),
+            ("question mark matches one character", "[NEW] art/?.svg", "[NEW] art/1.svg"),
         ):
             with self.subTest(name):
                 code, report = self.run_preflight(plan_text([slice_spec("S1", owns=[first]), slice_spec("S2", owns=[second])]))
@@ -334,6 +343,14 @@ class PreflightTest(unittest.TestCase):
             ("later wave", _two_wave_plan(a, slice_spec("S2", owns=["src/a.ts"]))),
             ("reads a sibling's file", plan_text([a, slice_spec("S2", owns=["src/a.tsx"], reads=["src/a.ts"])])),
             ("nested inside one slice", plan_text([slice_spec("S1", owns=["src", "src/a.ts"])])),
+            *((name, plan_text([slice_spec("S1", owns=[first]), slice_spec("S2", owns=[second])])) for name, first, second in (
+                ("globs with different prefixes", "[NEW] art/ch-02-*.svg", "[NEW] art/ch-05-*.svg"),
+                ("question mark is one character", "[NEW] art/?.svg", "[NEW] art/10.svg"),
+                ("brackets are literal", "[NEW] app/[id]*.ts", "[NEW] app/i.ts"),
+                ("glob does not own below a match", "[NEW] art/*.svg", "[NEW] art/a.svg/x.txt"),
+                ("glob beside a new file", "[NEW] art/*.svg", "[NEW] art/readme.md"),
+                ("glob beside an existing file", "[NEW] src/*.svg", "src/a.ts"),
+            )),
         ):
             with self.subTest(name):
                 code, report = self.run_preflight(plan)

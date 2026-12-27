@@ -202,6 +202,53 @@ def word_pattern(segment: str) -> re.Pattern[str]:
     return re.compile(r"(?<![\w$])" + re.escape(segment) + r"(?![\w$])")
 
 
+def patterns_meet(first: str, second: str) -> bool:
+    """Whether one string can match both patterns: `*` is any run of characters, `?` is one, the rest is literal."""
+    seen: set[tuple[int, int]] = set()
+    todo = [(0, 0)]
+    while todo:
+        state = todo.pop()
+        if state in seen:
+            continue
+        seen.add(state)
+        i, j = state
+        a, b = first[i:i + 1], second[j:j + 1]
+        if not a and not b:
+            return True
+        if a == "*" or b == "*":
+            if a:
+                todo.append((i + 1, j))
+            if b:
+                todo.append((i, j + 1))
+        elif a and b and (a == b or "?" in (a, b)):
+            todo.append((i + 1, j + 1))
+    return False
+
+
+def owns_overlap(path: str, target: Path, other_path: str, other_target: Path) -> bool:
+    """Whether two owns entries can cover the same file, with the wildcard meaning of ownership.py."""
+    if not re.search(r"[*?]", path + other_path):
+        return target.is_relative_to(other_target) or other_target.is_relative_to(target)
+
+    def patterns(entry: str, resolved: Path, other: Path) -> tuple[str, ...]:
+        pattern = os.path.normcase(resolved)
+        if re.search(r"[*?]", entry):
+            return (pattern,)
+        # A folder also owns everything below it. A path not on disk is a file when its name has a suffix,
+        # no slash follows, and the other entry is not below it.
+        is_file = resolved.is_file() or (
+            not resolved.exists() and bool(resolved.suffix) and not entry.endswith(("/", "\\"))
+            and not other.is_relative_to(resolved)
+        )
+        return (pattern,) if is_file else (pattern, pattern + os.sep + "*")
+
+    return any(
+        patterns_meet(first, second)
+        for first in patterns(path, target, other_target)
+        for second in patterns(other_path, other_target, target)
+    )
+
+
 def references(root: Path, ident: str) -> set[str]:
     """Find files that mention ident as a whole word."""
     try:
@@ -270,7 +317,7 @@ def check_slices(slices: list[tuple[dict[str, Any], int]], root: Path, allowed_r
                     owners[target] = {}
                 owners[target][sid] = line
                 for other_path, other_target, other_id in earlier_owners:
-                    if target.is_relative_to(other_target) or other_target.is_relative_to(target):
+                    if owns_overlap(path, target, other_path, other_target):
                         diagnostics.append(diagnostic(
                             "OWNS_OVERLAP", sid, line,
                             f"owns `{path}`, which overlaps `{other_path}` owned by slice `{other_id}` "

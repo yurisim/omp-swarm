@@ -1,6 +1,6 @@
 ---
 name: adversarial-reviewer
-description: Hostile second-opinion review, scoped to the requested change, of files that only task-model agents wrote. Runs on the coordinator model. See skill://adversarial-review.
+description: Hostile second-opinion review, scoped to the requested change, of files that only subagents wrote. The caller passes a model from a family that wrote none of them. See skill://adversarial-review.
 model: "@slow"
 advisor: "@task"
 tools: read, grep, glob

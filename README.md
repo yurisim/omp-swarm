@@ -9,7 +9,7 @@ omp plugin package: plan → deterministic preflight (0 model tokens) → task-m
 
 ## Goals
 
-- **Secure:** code, script, test and build-config changes are reviewed by a model from the other family than the one that wrote them, so no model grades its own work (docs-only and typo edits skip review). Each file has one author per run, so review routing stays unambiguous.
+- **Secure:** code, script, test and build-config changes are reviewed by a model from a different family than the one that wrote them, so no model grades its own work (docs-only and typo edits skip review). Each file has one author per run, so review routing stays unambiguous.
 - **Fast:** checks that need no model run as scripts (plan preflight, barrier). The expensive coordinator model plans, gates and reviews; the cheaper task model writes most of the code.
 - **Parallel:** plans are split into slices with disjoint files and fixed contracts, and each wave of slices runs at once.
 - **Measured:** `tools/session_metrics.py` reads omp session transcripts and reports, for each run that spawns `synth`, cost per role, coordinator turns per slice, lines written by role, empty waits and review findings, so each change to the procedure can be compared with earlier runs. JSON-free serial runs spawn no `synth` and are not counted.
@@ -50,19 +50,25 @@ The reviewer agents' advisor must finish its review before the reviewer returns.
 
 These also apply to the main session's advisor. Do not add a `WATCHDOG.yml` advisor roster; any entry replaces the default advisor these settings configure.
 
+Reviewers are spawned with an exact model, which omp allows only when per-call models are on:
+
+    omp config set task.perCallModel on
+
+Such a run never uses `retry.fallbackChains`: when its model is out of quota it fails, and the coordinator respawns it on another family. With the setting off, reviews still run on the agents' configured models but can fall back to the author's family; the report then says so.
+
 ## Model roles
 
-The package names no model, only omp model roles (`modelRoles` in `~/.omp/agent/config.yml`). It assumes exactly two models:
+The package names no model, only omp model roles (`modelRoles` in `~/.omp/agent/config.yml`). It needs models from at least two families; three or more keep reviews cross-family when one runs out of quota:
 
 | Role | Where it appears | Expected model |
 |---|---|---|
 | `modelRoles.default` | main session: coordinates, writes wave-0 spec tests and inline edits | coordinator model |
 | `modelRoles.plan` | plan-mode session that writes the plan | coordinator model |
-| `modelRoles.slow` | `adversarial-reviewer` (`model: "@slow"`); advisor of `adversarial-reviewer-alt` (`advisor: "@slow"`) | coordinator model |
+| `modelRoles.slow` | `adversarial-reviewer` (`model: "@slow"`); advisor of `adversarial-reviewer-alt` (`advisor: "@slow"`) | strong model from another family than default |
 | `modelRoles.task` | `synth` and `adversarial-reviewer-alt` (`model: "@task"`); generic `task` agents; advisor of `adversarial-reviewer` (`advisor: "@task"`) | task model |
-| `modelRoles.advisor` | main-session advisor | task model |
+| `modelRoles.advisor` | main-session advisor | any family other than default |
 
-Set `default`, `plan` and `slow` to one model, `task` and `advisor` to another, and keep the two groups different: each model reviews what the other wrote.
+`skills/adversarial-review/pick_reviewer.py` takes one model per family from these roles, drops the families that wrote the files, and ranks the rest by the quota left in their tightest window (`omp usage`). A family that appears only in `commit`, `memory` or `tiny` is used last.
 
 ## Project contract
 

@@ -49,7 +49,7 @@ class PickReviewerTest(unittest.TestCase):
         ranked = self.mod.rank(ROLES, reports, list(authors), list(exclude), list(avoid))
         return [item["family"] for item in ranked]
 
-    def run_main(self, roles=None, usage_output=None, usage_exit=0, authors=(CLAUDE,)):
+    def run_main(self, roles=None, usage_output=None, usage_exit=0, args=("--coordinator", CLAUDE)):
         """Run main() against a real child process standing in for omp; return (exit code, stdout, stderr)."""
         outputs = {
             "config": (json.dumps({"value": ROLES}).encode() if roles is None else roles, 0),
@@ -66,11 +66,14 @@ class PickReviewerTest(unittest.TestCase):
         with (
             mock.patch.object(self.mod.shutil, "which", return_value="omp"),
             mock.patch.object(self.mod.subprocess, "run", fake_run),
-            mock.patch.object(sys, "argv", ["pick_reviewer.py", *(arg for author in authors for arg in ("--author", author))]),
+            mock.patch.object(sys, "argv", ["pick_reviewer.py", *args]),
             contextlib.redirect_stdout(out),
             contextlib.redirect_stderr(err),
         ):
-            code = self.mod.main()
+            try:
+                code = self.mod.main()
+            except SystemExit as exc:
+                code = exc.code
         out.flush()
         return code, out.buffer.getvalue().decode("utf-8"), err.getvalue()
 
@@ -90,7 +93,7 @@ class PickReviewerTest(unittest.TestCase):
         ):
             with self.subTest(author):
                 self.assertEqual([item["model"] for item in self.mod.rank(roles, [], [author], [], [])], expected)
-        ranked = self.mod.rank(roles, [], ["vllm/prod-a"], ["prod:70b"], ["prod:8b"])
+        ranked = self.mod.rank(roles, [], ["vllm/prod-a"], ["ollama/prod:70b"], ["prod:8b"])
         self.assertEqual([item["family"] for item in ranked], ["prod-b", "prod:8b"])
         nested = {"default": "vllm/team-a/custom", "slow": "vllm/team-b/custom:high"}
         ranked = self.mod.rank(nested, [], ["vllm/team-a/custom:low"], [], [])
@@ -111,8 +114,8 @@ class PickReviewerTest(unittest.TestCase):
         self.assertEqual(self.families(usage(gpt=0.0, gemini=0.0), [CLAUDE])[0], "muse")
         self.assertEqual(self.families(usage(gpt=0.01, gemini=0.0), [CLAUDE])[:2], ["gpt", "muse"])
 
-    def test_failed_family_is_excluded(self):
-        self.assertEqual(self.families(usage(), [CLAUDE], exclude=["gemini"]), ["gpt", "muse"])
+    def test_failed_model_is_excluded(self):
+        self.assertEqual(self.families(usage(), [CLAUDE], exclude=[GEMINI]), ["gpt", "muse"])
 
     def test_avoided_family_yields_to_a_peer_but_not_to_a_background_family(self):
         self.assertEqual(self.families(usage(), [CLAUDE], avoid=["gemini"]), ["gpt", "gemini", "muse"])
@@ -148,15 +151,16 @@ class PickReviewerTest(unittest.TestCase):
     def test_cli_prints_ranked_candidates(self):
         code, out, _ = self.run_main()
         self.assertEqual(code, 0)
-        self.assertEqual([item["family"] for item in json.loads(out)["candidates"]], ["gemini", "gpt", "muse"])
+        self.assertEqual([item["family"] for item in json.loads(out)["reviewers"][0]["candidates"]], ["gemini", "gpt", "muse"])
 
     def test_cli_resolves_author_roles(self):
         roles = json.dumps({"value": {"default": "vllm/prod-a", "task": "vllm/prod-b:high", "slow": "vllm/prod-c"}}).encode()
         for author in ("@task", "@task:low"):
             with self.subTest(author):
-                code, out, _ = self.run_main(roles=roles, authors=("vllm/prod-a", author))
-                self.assertEqual((code, [item["family"] for item in json.loads(out)["candidates"]]), (0, ["prod-c"]))
-        code, out, err = self.run_main(roles=roles, authors=("vllm/prod-a", "@smol"))
+                code, out, _ = self.run_main(roles=roles, args=("--coordinator", "vllm/prod-a", "--coordinator", author))
+                self.assertEqual(code, 0)
+                self.assertEqual([item["family"] for item in json.loads(out)["reviewers"][0]["candidates"]], ["prod-c"])
+        code, out, err = self.run_main(roles=roles, args=("--coordinator", "vllm/prod-a", "--coordinator", "@smol"))
         self.assertEqual((code, out), (2, ""))
         self.assertIn("@smol", err)
 
@@ -165,7 +169,7 @@ class PickReviewerTest(unittest.TestCase):
             with self.subTest(label):
                 code, out, err = self.run_main(usage_output=output, usage_exit=exit_code)
                 self.assertEqual(code, 0)
-                self.assertEqual([item["family"] for item in json.loads(out)["candidates"]], ["gpt", "gemini", "muse"])
+                self.assertEqual([item["family"] for item in json.loads(out)["reviewers"][0]["candidates"]], ["gpt", "gemini", "muse"])
                 self.assertEqual(len(err.splitlines()), 1)
 
     def test_cli_exits_2_when_roles_are_unreadable(self):
@@ -174,6 +178,62 @@ class PickReviewerTest(unittest.TestCase):
                 code, out, err = self.run_main(roles=output)
                 self.assertEqual((code, out), (2, ""))
                 self.assertEqual(len(err.splitlines()), 1)
+
+    def test_one_maker_is_one_family(self):
+        for fam, models in {
+            "gpt": ("openai/o3", "openai/o4-mini:high", "openai/chatgpt-4o-latest", "openai/codex-mini-latest", "openai/gpt-oss-120b"),
+            "grok": ("xai/grok-4", "xai/grok-code-fast-1"),
+            "deepseek": ("deepseek/deepseek-chat", "openrouter/deepseek/deepseek-v3.2", "x/deepseek-r1-distill-qwen"),
+            "qwen": ("x/Qwen3-32B", "x/qwq-32b"),
+            "mistral": ("mistral/mistral-large", "mistral/devstral-2"),
+            "llama": ("meta/llama-4", "x/codellama-70b"),
+            "gemini": ("google/gemma-3",),
+            "kimi": ("moonshot/kimi-k2",), "glm": ("zai/glm-5",), "minimax": ("x/minimax-m2",),
+            "prod-o3": ("vllm/prod-o3",), "o3x": ("vllm/o3x",),
+        }.items():
+            for model in models:
+                with self.subTest(model):
+                    self.assertEqual(self.mod.family(model), fam)
+
+    def test_family_uses_its_provider_with_the_most_quota(self):
+        first, backup = "anthropic/claude-x", "antigravity/claude-x"
+        roles = {"slow": f"{first}, {backup}", "smol": "anthropic/claude-small", "task": GPT}
+
+        def pick(reports, exclude=()):
+            return self.mod.rank(roles, reports, [GPT], list(exclude), [])
+
+        def quota(a, b):
+            return [report("anthropic", (a, None)), report("antigravity", (b, "Claude and GPT models"))]
+
+        self.assertEqual(pick(quota(0.0, 0.6)), [{"family": "claude", "model": backup, "remaining": 0.6}])
+        self.assertEqual([item["model"] for item in pick(quota(0.9, 0.6))], [first])
+        self.assertEqual([item["model"] for item in pick([])], [first])
+        self.assertEqual([item["model"] for item in pick([], [first])], [backup])
+        self.assertEqual(pick([], [first, backup]), [])
+
+    def test_cli_picks_a_reviewer_for_each_group(self):
+        def groups(*args):
+            code, out, _ = self.run_main(args=args)
+            self.assertEqual(code, 0)
+            return [(g["group"], g["agent"], [c["family"] for c in g["candidates"]]) for g in json.loads(out)["reviewers"]]
+
+        alt, main = ("coordinator", "adversarial-reviewer-alt"), ("subagent", "adversarial-reviewer")
+        self.assertEqual(
+            groups("--coordinator", CLAUDE, "--subagent", MUSE),
+            [(*alt, ["gemini", "gpt", "muse"]), (*main, ["claude", "gpt", "gemini"])],
+        )
+        self.assertEqual(
+            groups("--coordinator", CLAUDE, "--subagent", GEMINI, "--shared"),
+            [(*alt, ["gpt", "muse"]), (*main, ["gpt", "muse"])],
+        )
+        self.assertEqual(groups("--subagent", GEMINI), [(*main, ["claude", "gpt", "muse"])])
+        self.assertEqual(groups("--coordinator", CLAUDE, "--exclude", GEMINI), [(*alt, ["gpt", "muse"])])
+
+    def test_cli_rejects_incomplete_arguments(self):
+        for args in ((), ("--coordinator", CLAUDE, "--shared"), ("--coordinator", CLAUDE, "--exclude", "gemini")):
+            with self.subTest(args=args):
+                code, out, _ = self.run_main(args=args)
+                self.assertEqual((code, out), (2, ""))
 
 
 if __name__ == "__main__":

@@ -23,6 +23,18 @@ ROLE_ORDER = (
 RESERVE_ROLES = frozenset({"commit", "memory", "tiny"})
 SELECTOR_SUFFIX = re.compile(r"(@[^:]*)?(:(inherit|off|minimal|low|medium|high|xhigh|max|persistent|auto))?$")
 CMD_TIMEOUT = 60
+O_SERIES = re.compile(r"o[0-9]+(?:-|$)")
+FAMILY_MARKERS = (
+    ("gemini", re.compile("gemma")),
+    ("deepseek", re.compile("deepseek")),
+    ("grok", re.compile("grok")),
+    ("kimi", re.compile("kimi")),
+    ("glm", re.compile("glm")),
+    ("minimax", re.compile("minimax")),
+    ("qwen", re.compile("qwen|qwq")),
+    ("mistral", re.compile("mistral|mixtral|ministral|magistral|codestral|devstral|pixtral")),
+    ("llama", re.compile("llama|codellama")),
+)
 
 
 def family(selector: str) -> str:
@@ -34,6 +46,11 @@ def family(selector: str) -> str:
             return name
     if model.startswith("gpt"):
         return "gpt"
+    if model.startswith(("chatgpt", "codex")) or O_SERIES.match(model):
+        return "gpt"
+    for name, markers in FAMILY_MARKERS:
+        if any(match.start() == 0 or not model[match.start() - 1].isalpha() for match in markers.finditer(model)):
+            return name
     return model_id
 
 
@@ -107,6 +124,16 @@ def _author_models(roles: dict[str, str], authors: list[str]) -> list[str]:
     return models
 
 
+def _candidate_order(remaining: float | None, reserve: bool, avoided: bool = False) -> tuple[bool, bool, bool, bool, float]:
+    return (
+        remaining is not None and remaining <= 0,
+        reserve,
+        avoided,
+        remaining is None,
+        0.0 if remaining is None else -remaining,
+    )
+
+
 def rank(
     roles: dict[str, str],
     reports: list[dict[str, Any]],
@@ -115,39 +142,46 @@ def rank(
     avoid: list[str],
 ) -> list[dict[str, Any]]:
     """Cross-family candidates, best first."""
-    candidates: list[tuple[dict[str, Any], bool]] = []
-    seen_families: set[str] = set()
+    dropped = {family(author) for author in authors}
+    avoided = {item.strip().lower() for item in avoid}
+    seen = {(family(model), model.strip().split("/", 1)[0]) for model in exclude}
+    candidates: dict[str, tuple[dict[str, Any], bool]] = {}
 
     for role in ROLE_ORDER:
         is_reserve = role in RESERVE_ROLES
         for model in _role_models(roles.get(role)):
             fam = family(model)
-            if fam in seen_families:
+            provider = model.split("/", 1)[0]
+            entry = (fam, provider)
+            if fam in dropped or entry in seen:
                 continue
-            seen_families.add(fam)
-            candidates.append(({"family": fam, "model": model, "remaining": None}, is_reserve))
+            seen.add(entry)
+            remaining = _provider_remaining(reports, provider, fam, model)
+            current = candidates.get(fam)
+            if current is None or _candidate_order(remaining, is_reserve) < _candidate_order(current[0]["remaining"], current[1]):
+                candidates[fam] = ({"family": fam, "model": model, "remaining": remaining}, is_reserve)
 
-    dropped = {family(author) for author in authors} | {item.strip().lower() for item in exclude}
-    avoided = {item.strip().lower() for item in avoid}
-
-    filtered: list[tuple[dict[str, Any], bool]] = []
-    for item, is_reserve in candidates:
-        if item["family"] in dropped:
-            continue
-        provider = item["model"].split("/", 1)[0]
-        item["remaining"] = _provider_remaining(reports, provider, item["family"], item["model"])
-        filtered.append((item, is_reserve))
-
-    filtered.sort(
-        key=lambda pair: (
-            pair[0]["remaining"] is not None and pair[0]["remaining"] <= 0,
-            pair[1],
-            pair[0]["family"] in avoided,
-            pair[0]["remaining"] is None,
-            0.0 if pair[0]["remaining"] is None else -pair[0]["remaining"],
-        )
+    ranked = sorted(
+        candidates.values(),
+        key=lambda pair: _candidate_order(pair[0]["remaining"], pair[1], pair[0]["family"] in avoided),
     )
-    return [item for item, _ in filtered]
+    return [item for item, _ in ranked]
+
+
+def reviewers(roles: dict[str, str], reports: list[dict[str, Any]], coordinator: list[str], subagent: list[str], shared: bool, exclude: list[str]) -> list[dict[str, Any]]:
+    """Pick one ranked reviewer list per author group."""
+    groups: list[dict[str, Any]] = []
+    shared_authors = coordinator + subagent if shared else []
+    avoid: list[str] = []
+    if coordinator:
+        candidates = rank(roles, reports, shared_authors or coordinator, exclude, [])
+        groups.append({"group": "coordinator", "agent": "adversarial-reviewer-alt", "candidates": candidates})
+        if candidates:
+            avoid.append(candidates[0]["family"])
+    if subagent:
+        candidates = rank(roles, reports, shared_authors or subagent, exclude, avoid)
+        groups.append({"group": "subagent", "agent": "adversarial-reviewer", "candidates": candidates})
+    return groups
 
 
 def _run_json(cmd: list[str]) -> tuple[Any, str | None]:
@@ -173,10 +207,17 @@ def main(argv: list[str] | None = None) -> int:
     """CLI entrypoint: print ranked cross-family reviewer candidates as JSON."""
     sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description="Pick a cross-family reviewer model by remaining quota.")
-    parser.add_argument("--author", action="append", required=True, help="Author model selector or @role to exclude by family.")
-    parser.add_argument("--exclude", action="append", default=[], help="Model family to exclude.")
-    parser.add_argument("--avoid", action="append", default=[], help="Model family to deprioritize.")
+    parser.add_argument("--coordinator", action="append", default=[], help="Coordinator author model selector or @role.")
+    parser.add_argument("--subagent", action="append", default=[], help="Subagent author model selector or @role.")
+    parser.add_argument("--shared", action="store_true", help="Exclude both groups' author families for each group.")
+    parser.add_argument("--exclude", action="append", default=[], help="Provider/model selector to exclude.")
     args = parser.parse_args(argv)
+    if not (args.coordinator or args.subagent):
+        parser.error("at least one --coordinator or --subagent is required")
+    if args.shared and not (args.coordinator and args.subagent):
+        parser.error("--shared requires both --coordinator and --subagent")
+    if any("/" not in model for model in args.exclude):
+        parser.error("--exclude requires a provider/model selector")
 
     omp = shutil.which("omp")
     if omp is None:
@@ -190,7 +231,8 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     roles: dict[str, str] = roles_data["value"]
     try:
-        authors = _author_models(roles, args.author)
+        coordinator = _author_models(roles, args.coordinator)
+        subagent = _author_models(roles, args.subagent)
     except ValueError as exc:
         print(f"pick_reviewer: {exc}", file=sys.stderr)
         return 2
@@ -203,8 +245,8 @@ def main(argv: list[str] | None = None) -> int:
     else:
         reports = usage_data["reports"]
 
-    candidates = rank(roles, reports, authors, args.exclude, args.avoid)
-    print(json.dumps({"candidates": candidates}, indent=2))
+    groups = reviewers(roles, reports, coordinator, subagent, args.shared, args.exclude)
+    print(json.dumps({"reviewers": groups}, indent=2))
     return 0
 
 

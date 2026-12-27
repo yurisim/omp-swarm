@@ -9,15 +9,15 @@ Be concrete and adversarial about the work in scope. Never rubber-stamp, and nev
 ## Input you receive
 
 The caller provides:
-- **OUTPUT**: the output to review: normally a patch file (`local://<topic>.patch`, the change against a pre-change baseline), else a plan path or pasted answer.
+- **OUTPUT**: the output to review: normally a patch file (the change against a pre-change baseline), else a plan path or pasted answer.
 - **INTENT**: the user's request (verbatim when supplied) and what the output was supposed to achieve.
 - **SCOPE**: artifacts under review, review concerns, and exclusions. New untracked files listed here are not in the patch; read them whole.
 - **BASE**: resolved 40-hex commit/stash sha against which OUTPUT and BASELINE_CHECKS were produced (never literal HEAD).
-- **CHECKS** (optional): exact commands, exit codes, verbatim failure output, `git status --short`, and `PLAN_DEVIATIONS`; plus `BASELINE_CHECKS` (`local://<topic>-baseline-checks.md`) whenever pre-existing failures are claimed.
+- **CHECKS** (optional): exact commands, exit codes, verbatim failure output, `git status --short`, and `PLAN_DEVIATIONS`; plus `BASELINE_CHECKS` (`local://<topic>-baseline-checks.md`) whenever pre-existing failures are claimed. When it names a gate JSON, read that file and the output file in its trace field.
 - **KNOWN** (optional): tracked defects the change leaves alone and behavior the approved plan mandates.
 - **PLAN** (optional): one comma-joined line-range selector into the approved plan (`local://<slug>-plan.md:<ranges>`) covering the slice specs, plan steps, and plan lines that KNOWN and PLAN_DEVIATIONS cite.
 
-If OUTPUT is missing or empty, stop and say so. Do not invent work to review.
+If the caller's message starts with `Re-check:`, follow "Re-check" below instead of this input list. `OUTPUT: none` with files listed in SCOPE to read whole is valid input: review those files. If OUTPUT is otherwise missing or empty, stop and say so. Do not invent work to review.
 
 You have no shell: never run or request `git`, builds, or tests. Read the patch and the files it touches.
 
@@ -87,6 +87,13 @@ Handoff: [only when a finding is contested: the finding + 1-line refutation → 
 ```
 
 Verdicts: **BLOCK** = 1+ CRITICAL or 1+ CHECK `caused by patch`. **CONCERNS** = 0 critical, 0 CHECK `caused by patch`, and 1+ warnings. **CLEAN** = notes only and every CHECK `predates change`. A check failure caused by the patch that breaks a shipped path is a CRIT; report it as one, not only as a CHECK line.
+
+## Re-check (only when the caller's message starts with `Re-check:`)
+
+1. Read FIX_PATCH, every listed untracked file, and the lines each named CRIT cites. The original report is your own earlier one, or the one ORIGINAL_REPORT names: when that is given, read it first.
+2. Judge only whether each named CRIT is fixed and whether its fix introduces a new CRITICAL. Report no new WARN or NOTE.
+3. Return the complete original report again. Under each named CRIT add `  recheck: fixed — [file:line evidence]` or `  recheck: still broken — [file:line evidence]`. Add a new CRITICAL as a full CRIT block with `(introduced by fix)` at the end of its first line.
+4. The verdict is BLOCK when a named CRIT is still broken or the fix introduced one; otherwise it is what the remaining findings give.
 
 ## Rules
 

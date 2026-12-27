@@ -3,20 +3,20 @@
 omp plugin package: plan → deterministic preflight (0 model tokens) → task-model slices with a Turn 1 feasibility gate → barrier → one adversarial diff audit.
 
 - `rules/omp-swarm.md`: always-apply main-session rule: when to plan, fan out, and review.
-- `skills/plan-preflight/`: `preflight.py` checks plan paths/symbols (`[NEW]` exempt) and unlisted callers of changed signatures.
+- `skills/plan-preflight/`: `preflight.py` checks plan paths/symbols (`[NEW]` exempt) and unlisted callers of changed signatures, malformed waves, and overlapping ownership within a wave.
 - `skills/parallel-fanout/`, `skills/adversarial-review/`: pipeline procedure.
 - `agents/synth.md` (task model; `SPEC_CONFLICT` gate), `agents/adversarial-reviewer.md` and `agents/adversarial-reviewer-alt.md`, both loading `skills/adversarial-review/reviewer.md`.
 
 ## Goals
 
-- **Secure:** code, script, test and build-config changes are reviewed by a model from a different family than the one that wrote them, so no model grades its own work (docs-only and typo edits skip review). Each file has one author per run, so review routing stays unambiguous.
+- **Secure:** code, script, test and build-config changes are reviewed by a model from a different family than the one that wrote them, so no model grades its own work (docs-only and typo edits skip review). Each file has one author per run unless you order the coordinator to edit it; such a file goes to both reviewers. Fixes for critical findings get one re-check by the reviewer that found them.
 - **Fast:** checks that need no model run as scripts (plan preflight, barrier). The expensive coordinator model plans, gates and reviews; the cheaper task model writes most of the code.
 - **Parallel:** plans are split into slices with disjoint files and fixed contracts, and each wave of slices runs at once.
 - **Measured:** `tools/session_metrics.py` reads omp session transcripts and reports, for each run that spawns `synth`, cost per role, coordinator turns per slice, lines written by role, empty waits and review findings, so each change to the procedure can be compared with earlier runs. JSON-free serial runs spawn no `synth` and are not counted.
 
 ## Install
 
-Requires omp, git and Python 3.10+ on `PATH` (the preflight and metrics scripts use only the standard library).
+Requires omp, git and Python 3.10+ on `PATH` (the scripts use only the standard library).
 
 1. Clone and link the package:
 
@@ -33,11 +33,27 @@ Requires omp, git and Python 3.10+ on `PATH` (the preflight and metrics scripts 
 
 Project `.omp/agents`, `.omp/skills`, and user `~/.omp/agent/agents` files with the same names shadow this package; delete them.
 
-To work on the package itself, enable the version-bump hook: `git config core.hooksPath .githooks`. It bumps the patch version in `package.json` on every commit that touches `skills/`, `agents/` or `rules/`.
+To work on the package itself, enable the version-bump hook: `git config core.hooksPath .githooks`. It bumps the patch version in `package.json` on every commit that touches `skills/`, `agents/`, `rules/` or `extensions/`.
 
 Measure pipeline runs:
 
     python tools/session_metrics.py --since 2026-11-21 [--project <text>] [--json]
+
+## Measured results
+
+From the author's own sessions, 2026-11-21 to 2026-12-27, before the gate script and the critical re-check existed:
+
+| Measure | Value |
+|---|---|
+| Runs that spawned `synth` | 133 |
+| Slices | 555 |
+| Parallelism (slice time / wall time) | 2.59 |
+| Coordinator share of cost | 27.1% |
+| Slices that reported a spec conflict | 36 |
+| Slices that deviated from their spec | 219 |
+| Critical and warning findings reported in review | 388 |
+
+These numbers describe the pipeline; they do not prove that it saves time or money. No comparable runs without it were measured.
 
 ## Required omp settings
 
@@ -54,7 +70,7 @@ Reviewers are spawned with an exact model, which omp allows only when per-call m
 
     omp config set task.perCallModel on
 
-Such a run never uses `retry.fallbackChains`: when its model is out of quota it fails, and the coordinator respawns it on another family. With the setting off, reviews still run on the agents' configured models but can fall back to the author's family; the report then says so.
+Such a run never uses `retry.fallbackChains`: when its model is out of quota it fails, and the coordinator respawns it on the next candidate. With the setting off, reviews still run on the agents' configured models but can fall back to the author's family; the report then says so.
 
 ## Model roles
 
@@ -68,13 +84,13 @@ The package names no model, only omp model roles (`modelRoles` in `~/.omp/agent/
 | `modelRoles.task` | `synth` and `adversarial-reviewer-alt` (`model: "@task"`); generic `task` agents; advisor of `adversarial-reviewer` (`advisor: "@task"`) | task model |
 | `modelRoles.advisor` | main-session advisor | any family other than default |
 
-`skills/adversarial-review/pick_reviewer.py` takes one model per family from these roles, drops the families that wrote the files, and ranks the rest by the quota left in their tightest window (`omp usage`). A family that appears only in `commit`, `memory` or `tiny` is used last.
+`skills/adversarial-review/pick_reviewer.py` takes the models in these roles, drops the families that wrote the files, and ranks the rest by the quota left in their tightest window (`omp usage`). When a family is assigned from several providers, it uses one of them. Providers and families are both compared in this order: quota not used up, then a role other than `commit`, `memory` or `tiny`, then the most quota left.
 
-Models with non-standard names (local or air-gapped servers) work too: a name without `claude`, `gemini`, `muse` or a leading `gpt` counts as its own family, so assigning different models to `default`, `task`, `smol` and `slow` is enough. The script cannot tell that two such names come from the same maker; assign models that differ.
+It knows the common makers (Claude, GPT and OpenAI's o-series, Gemini and Gemma, Muse, Grok, DeepSeek, Qwen, Mistral, Llama, Kimi, GLM, MiniMax). Any other name, such as one from a local or air-gapped server, counts as its own family, so assigning different models to `default`, `task`, `smol` and `slow` is enough. The script cannot tell that two such names come from the same maker; assign models that differ.
 
 ## Project contract
 
-Each project's `AGENTS.md` carries a `Pipeline - <project> specifics` section: a barrier command (`--label`, `--expect red`, `--base`, `--full`, `-- <ids>`; writes `.scratch/barrier/<label>.json`) or an integration command for the no-barrier path, test-id format, skip markers, wave-0 red rules, slice-forbidden commands, baseline-worktree setup, KNOWN sources, and review conventions.
+Each project's `AGENTS.md` carries a `Pipeline - <project> specifics` section: a barrier command (`--label`, `--expect red`, `--base`, `--full`, `-- <ids>`; writes `.scratch/barrier/<label>.json`) or an integration command, which `skills/adversarial-review/gate.py` runs (its report has the same verdict, patch and untracked fields but no test ids, and is saved in the repository's git directory), test-id format, skip markers, wave-0 red rules, slice-forbidden commands, baseline-worktree setup, KNOWN sources, and review conventions.
 
 ## Test
 
@@ -84,3 +100,7 @@ Each project's `AGENTS.md` carries a `Pipeline - <project> specifics` section: a
     bunx playwright test                   # browser tests in e2e/*.e2e.ts against a seeded Swarm server
 
 `@playwright/test` is a dev-only dependency. The extension never imports from `node_modules`, so it adds nothing at runtime.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

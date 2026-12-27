@@ -292,6 +292,61 @@ class PreflightTest(unittest.TestCase):
         code, report = self.run_preflight(plan_text([narrow]))
         self.assertEqual((code, self.codes(report)), (1, ["BAD_SPEC"]))
 
+    @staticmethod
+    def with_second_block(block):
+        first = plan_text([slice_spec("S1", owns=["src/a.ts"])])
+        return first.replace("\n## Verification", f"{FENCE}json\n{json.dumps(block)}\n{FENCE}\n\n## Verification")
+
+    def test_malformed_wave_beside_a_valid_wave_fails(self):
+        self.write("src/b.ts", "export const b = 1;\n")
+        good = slice_spec("S2", owns=["src/b.ts"])
+        whole_block = (None, "wave block must be a non-empty JSON array of slice objects")
+        for name, block, (sid, detail) in (
+            ("object", good, whole_block), ("empty", [], whole_block), ("non-object item", [good, "S3"], whole_block),
+            ("item without id and owns", [good, {"agent": "synth"}], ("?", "id must be a non-empty string")),
+        ):
+            with self.subTest(name):
+                code, report = self.run_preflight(self.with_second_block(block))
+                self.assertEqual((code, self.codes(report)), (1, ["BAD_SPEC"]))
+                self.assertEqual(report["diagnostics"][0].get("slice"), sid)
+                self.assertIn(detail, report["diagnostics"][0]["detail"])
+
+    def test_same_wave_ownership_overlap_fails(self):
+        for name, first, second in (
+            ("same file", "src/a.ts", "./src/a.ts"), ("folder first", "src", "src/a.ts"),
+            ("folder second", "src/a.ts", "src/"), ("both new", "[NEW] src/n.ts", "[NEW] src/n.ts"),
+        ):
+            with self.subTest(name):
+                code, report = self.run_preflight(plan_text([slice_spec("S1", owns=[first]), slice_spec("S2", owns=[second])]))
+                self.assertEqual((code, self.codes(report)), (1, ["OWNS_OVERLAP"]))
+                self.assertEqual(report["diagnostics"][0]["slice"], "S2")
+                self.assertIn("`S1`", report["diagnostics"][0]["detail"])
+        self.write("src/b.ts", "export const b = 1;\n")
+        both = ["src/a.ts", "src/b.ts"]
+        _, report = self.run_preflight(plan_text([slice_spec("S1", owns=both), slice_spec("S2", owns=both)]))
+        self.assertEqual(self.codes(report), ["OWNS_OVERLAP", "OWNS_OVERLAP"])
+
+    def test_separate_ownership_passes(self):
+        self.write("src/a.tsx", "export const x = 1;\n")
+        a, x = slice_spec("S1", owns=["src/a.ts"]), slice_spec("S2", owns=["src/a.tsx"])
+        for name, plan in (
+            ("shared name prefix", plan_text([a, x])),
+            ("later wave", _two_wave_plan(a, slice_spec("S2", owns=["src/a.ts"]))),
+            ("reads a sibling's file", plan_text([a, slice_spec("S2", owns=["src/a.tsx"], reads=["src/a.ts"])])),
+            ("nested inside one slice", plan_text([slice_spec("S1", owns=["src", "src/a.ts"])])),
+        ):
+            with self.subTest(name):
+                code, report = self.run_preflight(plan)
+                self.assertEqual((code, report["diagnostics"]), (0, []))
+
+    def test_dotted_python_test_id_accounts_for_its_file(self):
+        self.write("tests/test_b.py", "# calls add\n")
+        changed = {"path": "src/a.ts", "name": "add", "signature": "add(a: string): string", "contract": "c"}
+        for test_id, expected in (("tests.test_b.AddTest.test_sum", []), ("tests.test_c.AddTest.test_sum", ["UNLISTED_CALLER"])):
+            with self.subTest(test_id):
+                _, report = self.run_preflight(plan_text([slice_spec(owns=["src/a.ts"], symbols=[changed], tests=[test_id])]))
+                self.assertEqual(self.codes(report), expected)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -72,7 +72,6 @@ def extract_slices(text: str) -> tuple[list[tuple[dict[str, Any], int]], list[di
     body: list[str] = []
     serial = False
     acceptance = False
-    saw_json = False
 
     def parse_block() -> None:
         try:
@@ -82,11 +81,12 @@ def extract_slices(text: str) -> tuple[list[tuple[dict[str, Any], int]], list[di
                 "BAD_SPEC", None, fence_line, f"invalid JSON in wave block: {error}",
             ))
             return
-        if (
-            isinstance(block, list) and block
-            and all(isinstance(item, dict) and ("id" in item or "owns" in item) for item in block)
-        ):
+        if isinstance(block, list) and block and all(isinstance(item, dict) for item in block):
             slices.extend((item, fence_line) for item in block)
+        else:
+            diagnostics.append(diagnostic(
+                "BAD_SPEC", None, fence_line, "wave block must be a non-empty JSON array of slice objects",
+            ))
 
     for line_number, line in enumerate(text.replace("\r\n", "\n").split("\n"), 1):
         if fence_close is not None:
@@ -107,8 +107,6 @@ def extract_slices(text: str) -> tuple[list[tuple[dict[str, Any], int]], list[di
             fence_line = line_number
             words = info.split(maxsplit=1)
             capture_json = waves_level is not None and bool(words) and words[0].lower() == "json"
-            if capture_json:
-                saw_json = True
             continue
 
         heading = HEADING.match(line)
@@ -130,7 +128,7 @@ def extract_slices(text: str) -> tuple[list[tuple[dict[str, Any], int]], list[di
     if waves_level is None:
         diagnostics.append(diagnostic("BAD_SPEC", None, None, "no `## Parallel waves` section"))
     elif not slices and not diagnostics:
-        if not serial or saw_json:
+        if not serial:
             diagnostics.append(diagnostic("BAD_SPEC", None, None, "no slice spec arrays under Parallel waves"))
         elif not acceptance:
             diagnostics.append(diagnostic(
@@ -231,8 +229,10 @@ def references(root: Path, ident: str) -> set[str]:
 
 def check_slices(slices: list[tuple[dict[str, Any], int]], root: Path) -> list[dict[str, Any]]:
     internal_url = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
+    dotted_test_id = re.compile(r"[A-Za-z_]\w*(\.[A-Za-z_]\w*)+")
     new_paths: set[str] = set()
     owners: dict[str, dict[str, int]] = {}
+    wave_owners: dict[int, list[tuple[str, Path, str]]] = {}
     accounted: set[Path] = set()
     resolved: dict[str, Path] = {}
     file_text: dict[Path, str] = {}
@@ -246,18 +246,39 @@ def check_slices(slices: list[tuple[dict[str, Any], int]], root: Path) -> list[d
         return resolved[value]
 
     for spec, line in slices:
+        sid = spec["id"]
+        earlier_owners = wave_owners.setdefault(line, [])
+        owned: list[tuple[str, Path, str]] = []
         for field, is_new, path in path_entries(spec):
             if field == "reads" and internal_url.match(path):
                 continue
             if is_new:
                 new_paths.add(path)
-            accounted.add(resolve(path))
+            target = resolve(path)
+            accounted.add(target)
             if field == "owns":
                 if path not in owners:
                     owners[path] = {}
-                owners[path][spec["id"]] = line
+                owners[path][sid] = line
+                for other_path, other_target, other_id in earlier_owners:
+                    if target.is_relative_to(other_target) or other_target.is_relative_to(target):
+                        diagnostics.append(diagnostic(
+                            "OWNS_OVERLAP", sid, line,
+                            f"owns `{path}`, which overlaps `{other_path}` owned by slice `{other_id}` "
+                            "in the same wave; give it one owner or move a slice to a later wave",
+                        ))
+                owned.append((path, target, sid))
+        earlier_owners.extend(owned)
         for test in spec["tests"]:
-            accounted.add(resolve(normalize_path(test.split("::", 1)[0])[1]))
+            test_path = resolve(normalize_path(test.split("::", 1)[0])[1])
+            if dotted_test_id.fullmatch(test) and not test_path.exists():
+                parts = test.split(".")
+                for length in range(len(parts), 0, -1):
+                    candidate = "/".join(parts[:length]) + ".py"
+                    if (root / candidate).is_file():
+                        test_path = resolve(candidate)
+                        break
+            accounted.add(test_path)
 
     for spec, line in slices:
         sid = spec["id"]

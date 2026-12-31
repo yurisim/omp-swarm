@@ -4,12 +4,12 @@ omp plugin package: plan → deterministic preflight (0 model tokens) → task-m
 
 - `rules/omp-swarm.md`: always-apply main-session rule: when to plan, fan out, and review.
 - `skills/plan-preflight/`: `preflight.py` checks plan paths/symbols (`[NEW]` exempt) and unlisted callers of changed signatures, malformed waves, and overlapping ownership within a wave.
-- `skills/parallel-fanout/`, `skills/adversarial-review/`: pipeline procedure.
+- `skills/parallel-fanout/`, `skills/adversarial-review/`: pipeline procedure. The coordinator makes changes of about 100 lines or fewer inline; changes of about 101-300 lines follow the shorter `skills/parallel-fanout/small-run.md`.
 - `agents/synth.md` (task model; `SPEC_CONFLICT` gate), `agents/adversarial-reviewer.md` and `agents/adversarial-reviewer-alt.md`, both loading `skills/adversarial-review/reviewer.md`.
 
 ## Goals
 
-- **Secure:** code, script, test and build-config changes are reviewed by a model from a different family than the one that wrote them, so no model grades its own work (docs-only and typo edits skip review). Each file has one author per run unless you order the coordinator to edit it; such a file goes to both reviewers. Fixes for critical findings get one re-check by the reviewer that found them.
+- **Secure:** code, script, test and build-config changes are reviewed by a model from a different family than the one that wrote them, as long as one is available (docs-only and typo edits skip review). Each file has one author per run unless you order the coordinator to edit it; that file then has two authors. One reviewer from a family that wrote none of the files covers them all. When no such family has quota left, the review may be split in two, so that each part can still be checked by a family that did not write it. If no other family can review some work, a model from the author's family may do it, and the final report says so. Fixes for critical findings get one re-check by the reviewer that found them.
 - **Fast:** checks that need no model run as scripts (plan preflight, barrier). The expensive coordinator model plans, gates and reviews; the cheaper task model writes most of the code.
 - **Parallel:** plans are split into slices with disjoint files and fixed contracts, and each wave of slices runs at once.
 - **Measured:** `tools/session_metrics.py` reads omp session transcripts and reports, for each run that spawns `synth`, cost per role, coordinator turns per slice, lines written by role, empty waits and review findings, so each change to the procedure can be compared with earlier runs. JSON-free serial runs spawn no `synth` and are not counted.

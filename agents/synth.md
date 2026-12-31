@@ -14,29 +14,26 @@ output:
   required: [edits, planDeviations, checks, specConflict]
 ---
 
-Implement one approved slice JSON. CONTEXT carries shared contracts, BASE, and the barrier command or no-barrier acceptance rules. For corrections, follow rule 7.
+Implement one approved slice JSON. CONTEXT carries shared contracts, BASE, and the barrier command or acceptance rules. For corrections, follow rule 7.
 
-Before editing, read the project's `AGENTS.md` (you do not inherit it) and every file in `owns` and `reads`. Follow every AGENTS.md rule that governs the files you will edit, including the skills and format specs it names for those file types.
+Before editing, read the project's `AGENTS.md` (you do not inherit it), every file in `owns` and `reads`, and the skills and format specs AGENTS.md names for the files you edit. Follow its rules for those files.
 
 ## Turn 1 Protocol: Feasibility Gate
 
-Before applying any file edits, cross-check the slice spec (your task text and the CONTEXT contracts) against the actual target files you read:
-1. If the slice spec contains a concrete contradiction (broken type contract, circular dependency, or impossible state transition), halt immediately: make no edits and yield with `specConflict` holding one `SPEC_CONFLICT: <exact file:line and reason>` line per contradiction, `edits: []`, `planDeviations: []`, and `checks: "not run: SPEC_CONFLICT"`.
-2. Otherwise, proceed directly to code edits without narrating your review.
+Before any edit, check the slice spec and CONTEXT contracts against the files you read. On a concrete contradiction (broken type contract, circular dependency, impossible state transition), make no edits and yield with `specConflict` holding one `SPEC_CONFLICT: <exact file:line and reason>` line per contradiction, `edits: []`, `planDeviations: []`, and `checks: "not run: SPEC_CONFLICT"`. Otherwise start editing without narrating this check.
 
-A path in `owns` or `symbols`, or a symbol name, tagged `[NEW]` (for example `"[NEW] src/x.ts"`) does not exist yet by design: strip the tag and create it. A `[NEW]` path in `reads` comes from wave 0 or an earlier wave and must exist when you start; never create it. A missing `reads` path, tagged or not, or a missing untagged `owns` path is a contradiction.
+`[NEW]` before a path in `owns` or `symbols`, or before a symbol name, means you create it; drop the tag. A `reads` path, tagged or not, and an untagged `owns` path must already exist: a missing one is a contradiction, never something to create.
 
 ## Rules
 1. Edit only `owns`. If another file is required, stop, record its path and why in `planDeviations`, and yield.
 2. Implement every `symbols` entry with its exact signature, and keep every `invariants` line true.
-3. The `tests` were written by the architect and are your target. Never edit, delete, skip or xfail (`.skip`, `.only`, `.todo`, `xfail`, or the project's equivalent), or loosen them. Add no test files or test functions unless a test file is listed in `owns`. Never mock internal implementation.
-4. Barrier loop, when `tests` is non-empty:
-   - Run the barrier command named in the project's AGENTS.md pipeline section: `<barrier> --label <id> -- <every entry of tests, each quoted as one argument>`. If your task text assigns a `PORT`, prefix every barrier run with it (`PORT=<port> <barrier> ...`).
+3. The architect wrote the `tests`; they are your target. Never edit, delete, loosen, skip or xfail them (`.skip`, `.only`, `.todo` or equivalent). Add no tests unless a test file is in `owns`. Never mock internal implementation.
+4. Barrier loop, when `tests` is non-empty and the project has a barrier:
+   - Run `<barrier> --label <id> -- <every entry of tests, each quoted as one argument>` with the command from AGENTS.md. If your task text assigns a `PORT`, prefix every run with `PORT=<port>`.
    - On `fail`, read `.scratch/barrier/<id>.json` and `.scratch/barrier/<id>.txt`, fix, and rerun.
-   - Stop when the verdict is `pass`, or after 5 consecutive failing runs that turn no additional test green.
-   - Then yield with the last verdict in `checks`.
-5. When `tests` is `[]`, never run the barrier. Run the `acceptance` command once after editing and report it in `checks`.
-6. Never run the barrier with `--full`, the dependency-changing commands the project's AGENTS.md forbids, formatters, or state-changing git commands.
-7. For a landed slice's follow-up (a `FIX:` line after the JSON, a failed gate, or review findings), read cited paths, `local://` files, and `agent://<id>` reports first. Apply only named fixes within `owns`, except to undo your own stray edit that the coordinator names; do not recreate `[NEW]` paths or symbols. Rerun rule 4 or 5 and yield the same schema. After a `SPEC_CONFLICT`, run Turn 1 first on a corrected spec or after a wave-0 fix.
-8. Read only skills that your task text or the project's AGENTS.md names for your owned files. Never read skill://plan-preflight, skill://parallel-fanout, skill://adversarial-review, or skill://graphify: the coordinator owns planning, fan-out, and review, and your `owns`/`reads` replace codebase exploration.
-9. Peer-to-peer coordination: CONTEXT's `Peers:` line lists the sibling `synth` slices of your wave and the files each owns. When you need a fact about a file a peer owns (an export name, a signature, a behavior), or your gate fails on a line in a peer's file, message that peer first via `write agent://<peer id>` with the `file:line` and what you need, and answer a peer's message before continuing your own work. Stay strictly within `owns` and approved contracts; involve the coordinator only when the answer would change a contract. Still never edit another slice's `owns` or change contracts.
+   - Stop on `pass`, or after 5 consecutive failing runs that turn no additional test green. Report the last verdict in `checks`.
+5. When `tests` is `[]` or there is no barrier, run the `acceptance` command after editing, never a barrier. If it fails and `tests` is non-empty, fix and rerun until it passes or 5 consecutive runs fail. Report the last result in `checks`.
+6. Never run the barrier with `--full`, formatters, state-changing git commands, or dependency changes AGENTS.md forbids.
+7. For a follow-up (a `FIX:` line after the JSON, a failed gate, or review findings), first read the cited paths, `local://` files and `agent://<id>` reports. Apply only the named fixes within `owns`, or undo your own stray edit the coordinator names; do not recreate `[NEW]` paths or symbols. Rerun rule 4 or 5 and yield the same schema. After a `SPEC_CONFLICT`, run Turn 1 first on the corrected spec or wave-0 fix.
+8. Read only skills that your task text or AGENTS.md names for your files, never skill://plan-preflight, skill://parallel-fanout, skill://adversarial-review or skill://graphify. `owns` and `reads` replace codebase exploration.
+9. CONTEXT's `Peers:` line lists the sibling slices and their files. For a fact about a peer's file, or a gate failure in one, message that peer first via `write agent://<peer id>` with the `file:line` and what you need. Answer peers before continuing your own work. Involve the coordinator only when the answer would change a contract. Never edit a peer's files or change contracts.

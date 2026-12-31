@@ -211,26 +211,68 @@ class PickReviewerTest(unittest.TestCase):
         self.assertEqual([item["model"] for item in pick([], [first])], [backup])
         self.assertEqual(pick([], [first, backup]), [])
 
-    def test_cli_picks_a_reviewer_for_each_group(self):
-        def groups(*args):
-            code, out, _ = self.run_main(args=args)
-            self.assertEqual(code, 0)
-            return [(g["group"], g["agent"], [c["family"] for c in g["candidates"]]) for g in json.loads(out)["reviewers"]]
+    def groups(self, *args, **quota):
+        code, out, _ = self.run_main(args=args, usage_output=json.dumps({"reports": usage(**quota)}).encode())
+        self.assertEqual(code, 0)
+        return [(g["group"], g["agent"], [c["family"] for c in g["candidates"]]) for g in json.loads(out)["reviewers"]]
 
-        alt, main = ("coordinator", "adversarial-reviewer-alt"), ("subagent", "adversarial-reviewer")
+    def test_cli_picks_one_reviewer_when_a_family_wrote_nothing(self):
+        for subagent, expected in ((MUSE, ["gemini", "gpt"]), (GEMINI, ["gpt", "muse"])):
+            with self.subTest(subagent):
+                self.assertEqual(
+                    self.groups("--coordinator", CLAUDE, "--subagent", subagent),
+                    [("all", "adversarial-reviewer", expected)],
+                )
+
+    def test_cli_splits_the_review_when_every_family_wrote_something(self):
         self.assertEqual(
-            groups("--coordinator", CLAUDE, "--subagent", MUSE),
-            [(*alt, ["gemini", "gpt", "muse"]), (*main, ["claude", "gpt", "gemini"])],
+            self.groups("--coordinator", CLAUDE, "--subagent", GEMINI, "--exclude", GPT, "--exclude", MUSE),
+            [("coordinator", "adversarial-reviewer-alt", ["gemini"]), ("subagent", "adversarial-reviewer", ["claude"])],
         )
+
+    def test_cli_splits_the_review_when_the_uninvolved_family_has_no_quota(self):
         self.assertEqual(
-            groups("--coordinator", CLAUDE, "--subagent", GEMINI, "--shared"),
-            [(*alt, ["gpt", "muse"]), (*main, ["gpt", "muse"])],
+            self.groups("--coordinator", CLAUDE, "--subagent", GEMINI, "--exclude", MUSE, gpt=0.0),
+            [
+                ("coordinator", "adversarial-reviewer-alt", ["gemini", "gpt"]),
+                ("subagent", "adversarial-reviewer", ["claude", "gpt"]),
+            ],
         )
-        self.assertEqual(groups("--subagent", GEMINI), [(*main, ["claude", "gpt", "muse"])])
-        self.assertEqual(groups("--coordinator", CLAUDE, "--exclude", GEMINI), [(*alt, ["gpt", "muse"])])
+
+    def test_cli_keeps_one_reviewer_when_splitting_would_not_help(self):
+        both = ("--coordinator", CLAUDE, "--subagent", GEMINI)
+        for label, args, quota, expected in (
+            ("unknown quota", (*both, "--exclude", GPT), {"muse": None}, ["muse"]),
+            ("all exhausted", (*both, "--exclude", MUSE), {"claude": 0.0, "gpt": 0.0, "gemini": 0.0}, ["gpt"]),
+            ("one author exhausted", (*both, "--exclude", MUSE), {"gpt": 0.0, "gemini": 0.0}, ["gpt"]),
+        ):
+            with self.subTest(label):
+                self.assertEqual(self.groups(*args, **quota), [("all", "adversarial-reviewer", expected)])
+
+    def test_cli_prints_one_empty_entry_when_no_family_is_left(self):
+        self.assertEqual(
+            self.groups("--coordinator", CLAUDE, "--subagent", CLAUDE, "--exclude", GPT, "--exclude", GEMINI, "--exclude", MUSE),
+            [("all", "adversarial-reviewer", [])],
+        )
+
+    def test_cli_keeps_both_entries_when_only_one_group_has_a_candidate(self):
+        for coordinator, subagent, expected in (((CLAUDE, GEMINI), (GEMINI,), ([], ["claude"])), ((GEMINI,), (CLAUDE, GEMINI), (["claude"], []))):
+            with self.subTest(expected):
+                authors = [arg for flag, models in (("--coordinator", coordinator), ("--subagent", subagent)) for m in models for arg in (flag, m)]
+                self.assertEqual(
+                    self.groups(*authors, "--exclude", GPT, "--exclude", MUSE),
+                    [("coordinator", "adversarial-reviewer-alt", expected[0]), ("subagent", "adversarial-reviewer", expected[1])],
+                )
+
+    def test_cli_keeps_the_agent_of_a_single_author_group(self):
+        self.assertEqual(self.groups("--subagent", GEMINI), [("subagent", "adversarial-reviewer", ["claude", "gpt", "muse"])])
+        self.assertEqual(
+            self.groups("--coordinator", CLAUDE, "--exclude", GEMINI),
+            [("coordinator", "adversarial-reviewer-alt", ["gpt", "muse"])],
+        )
 
     def test_cli_rejects_incomplete_arguments(self):
-        for args in ((), ("--coordinator", CLAUDE, "--shared"), ("--coordinator", CLAUDE, "--exclude", "gemini")):
+        for args in ((), ("--coordinator", CLAUDE, "--exclude", "gemini")):
             with self.subTest(args=args):
                 code, out, _ = self.run_main(args=args)
                 self.assertEqual((code, out), (2, ""))

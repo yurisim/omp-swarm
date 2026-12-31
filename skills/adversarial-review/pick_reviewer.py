@@ -168,19 +168,33 @@ def rank(
     return [item for item, _ in ranked]
 
 
-def reviewers(roles: dict[str, str], reports: list[dict[str, Any]], coordinator: list[str], subagent: list[str], shared: bool, exclude: list[str]) -> list[dict[str, Any]]:
-    """Pick one ranked reviewer list per author group."""
+def _usable(candidates: list[dict[str, Any]]) -> bool:
+    """Whether the best candidate may still have quota; unknown quota counts as available."""
+    return bool(candidates) and (candidates[0]["remaining"] is None or candidates[0]["remaining"] > 0)
+
+
+def reviewers(roles: dict[str, str], reports: list[dict[str, Any]], coordinator: list[str], subagent: list[str], exclude: list[str]) -> list[dict[str, Any]]:
+    """One reviewer for all authors when an uninvolved family has quota or splitting would not help, else one per author group."""
+    both = bool(coordinator and subagent)
+    combined = rank(roles, reports, coordinator + subagent, exclude, []) if both else []
+    single = [{"group": "all", "agent": "adversarial-reviewer", "candidates": combined}]
+    if _usable(combined):
+        return single
     groups: list[dict[str, Any]] = []
-    shared_authors = coordinator + subagent if shared else []
     avoid: list[str] = []
     if coordinator:
-        candidates = rank(roles, reports, shared_authors or coordinator, exclude, [])
+        candidates = rank(roles, reports, coordinator, exclude, [])
         groups.append({"group": "coordinator", "agent": "adversarial-reviewer-alt", "candidates": candidates})
         if candidates:
             avoid.append(candidates[0]["family"])
     if subagent:
-        candidates = rank(roles, reports, shared_authors or subagent, exclude, avoid)
+        candidates = rank(roles, reports, subagent, exclude, avoid)
         groups.append({"group": "subagent", "agent": "adversarial-reviewer", "candidates": candidates})
+    if both:
+        split_works = all(_usable(group["candidates"]) for group in groups)
+        nobody_left = not any(group["candidates"] for group in groups)
+        if nobody_left or (combined and not split_works):
+            return single
     return groups
 
 
@@ -209,13 +223,10 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Pick a cross-family reviewer model by remaining quota.")
     parser.add_argument("--coordinator", action="append", default=[], help="Coordinator author model selector or @role.")
     parser.add_argument("--subagent", action="append", default=[], help="Subagent author model selector or @role.")
-    parser.add_argument("--shared", action="store_true", help="Exclude both groups' author families for each group.")
     parser.add_argument("--exclude", action="append", default=[], help="Provider/model selector to exclude.")
     args = parser.parse_args(argv)
     if not (args.coordinator or args.subagent):
         parser.error("at least one --coordinator or --subagent is required")
-    if args.shared and not (args.coordinator and args.subagent):
-        parser.error("--shared requires both --coordinator and --subagent")
     if any("/" not in model for model in args.exclude):
         parser.error("--exclude requires a provider/model selector")
 
@@ -245,7 +256,7 @@ def main(argv: list[str] | None = None) -> int:
     else:
         reports = usage_data["reports"]
 
-    groups = reviewers(roles, reports, coordinator, subagent, args.shared, args.exclude)
+    groups = reviewers(roles, reports, coordinator, subagent, args.exclude)
     print(json.dumps({"reviewers": groups}, indent=2))
     return 0
 

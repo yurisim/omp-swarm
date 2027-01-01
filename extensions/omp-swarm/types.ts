@@ -158,7 +158,7 @@ export interface ExtensionSendMessageOptions {
 // Host events are untyped at this boundary; handlers narrow fields with type guards.
 export type ExtensionHandler = (event: Record<string, unknown>, ctx: ExtensionContext) => unknown;
 
-/** The omp events omp-swarm observes; a misspelled name fails type checking. */
+/** The omp events omp-swarm handles; a misspelled name fails type checking. */
 export type ExtensionEventName =
 	| "session_start"
 	| "session_switch"
@@ -170,6 +170,8 @@ export type ExtensionEventName =
 	| "retry_fallback_succeeded"
 	| "agent_start"
 	| "agent_end"
+	| "before_subagent_spawn"
+	| "session_stop"
 	| "session_shutdown";
 
 export interface ExtensionCommand {

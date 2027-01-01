@@ -9,7 +9,7 @@ One review pass per user request, scoped to that request, by a model family that
 
 ## Pick the reviewer
 
-1. Collect the author models per group. Coordinator: you, for every file you wrote or edited, `sonic` text from the plan, plans and answers. Subagent: `model=` from the task result of each `synth` or `task` agent that wrote files; with `fallback="true"` also the agent's configured model (a role such as `@task` works).
+1. Collect the author models per group. Coordinator: you, for every file you wrote or edited, `sonic` text from the plan, plans and answers. Subagent: `model=` from the task result of each `synth` or `task` agent that wrote files; with `fallback="true"` also `@task` and `@slow`, because the agent may have started on either (leave out `@slow` if `modelRoles` has no model for it).
 2. Run `python "<skill-dir>/pick_reviewer.py" --coordinator <model> --subagent <model>`, where `<skill-dir>` is the directory of the `[Skill file: ...]` path above. Repeat a flag per model; omit it for an empty group. Spawn each printed entry's `agent` with its first candidate's `model`, exactly as printed.
    - One entry: that reviewer takes every file.
    - Two entries: spawn both in one batch with the same OUTPUT. The `coordinator` entry takes your files, the `subagent` entry the subagents' files. A file both groups edited goes to both, with the hunks to check: `src/x.py (review synth hunks: lines 40-180)`.

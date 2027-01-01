@@ -277,6 +277,41 @@ class PickReviewerTest(unittest.TestCase):
                 code, out, _ = self.run_main(args=args)
                 self.assertEqual((code, out), (2, ""))
 
+    def worker(self, reports, roles=None, usage_exit=0):
+        code, out, _ = self.run_main(
+            args=("--worker",),
+            roles=None if roles is None else json.dumps({"value": roles}).encode(),
+            usage_output=json.dumps({"reports": reports}).encode(),
+            usage_exit=usage_exit,
+        )
+        self.assertEqual(code, 0)
+        return json.loads(out)
+
+    def test_cli_worker_uses_slow_only_with_more_quota(self):
+        picked = self.worker(usage(gpt=0.9, gemini=0.4))
+        self.assertEqual((picked["role"], picked["model"]), ("slow", GPT))
+        self.assertIn("90%", picked["note"])
+        self.assertIn("40%", picked["note"])
+        for gpt, gemini in ((0.4, 0.9), (0.5, 0.5)):
+            with self.subTest(gpt=gpt, gemini=gemini):
+                self.assertEqual(self.worker(usage(gpt=gpt, gemini=gemini)), {"role": "task"})
+
+    def test_cli_worker_uses_task_without_quota_data(self):
+        reports = usage(gpt=0.9, gemini=0.4)
+        without = {name: [r for r in reports if r["provider"] != name] for name in ("openai-codex", "antigravity")}
+        for label, kwargs in (
+            ("usage exit", {"reports": reports, "usage_exit": 1}),
+            ("no slow report", {"reports": without["openai-codex"]}),
+            ("no task report", {"reports": without["antigravity"]}),
+            ("no slow role", {"reports": reports, "roles": {k: v for k, v in ROLES.items() if k != "slow"}}),
+        ):
+            with self.subTest(label):
+                self.assertEqual(self.worker(**kwargs), {"role": "task"})
+
+    def test_cli_worker_rejects_other_options(self):
+        code, out, _ = self.run_main(args=("--worker", "--coordinator", CLAUDE))
+        self.assertEqual((code, out), (2, ""))
+
 
 if __name__ == "__main__":
     unittest.main()

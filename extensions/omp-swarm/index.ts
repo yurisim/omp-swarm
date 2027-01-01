@@ -1,6 +1,7 @@
 import { editTargets, OwnershipGuard } from "./ownership";
 import { startSwarmServer } from "./server";
 import { extractAgentTarget, parseObject, parseScreenshots, SwarmStore } from "./state";
+import { pickTaskModel, type TaskModel } from "./task-model";
 import type { ExtensionAPI, ExtensionContext, ExtensionEventName, SwarmServerHandle } from "./types";
 
 export const DEFAULT_IDLE_TIMEOUT_MS = 5 * 60_000;
@@ -18,6 +19,8 @@ const store = new SwarmStore({
 	},
 });
 const ownership = new OwnershipGuard();
+// One choice per run, so all its slices have the same author family. Child sessions share this module.
+let taskModel: Promise<TaskModel | null> | null = null;
 
 type Task = Parameters<typeof describeTask>[0];
 
@@ -460,10 +463,15 @@ function postSwarmChat(pi: ExtensionAPI, content: string): void {
 
 export default function ompSwarmExtension(
 	pi: ExtensionAPI,
-	options?: { openUrl?: (url: string) => boolean; idleTimeoutMs?: number },
+	options?: {
+		openUrl?: (url: string) => boolean;
+		idleTimeoutMs?: number;
+		pickTaskModel?: (cwd: string) => Promise<TaskModel | null>;
+	},
 ): void {
 	const openUrl = options?.openUrl ?? openSwarmUrl;
 	const idleTimeoutMs = options?.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
+	const choose = options?.pickTaskModel ?? pickTaskModel;
 	// Factories are rebound for child sessions. Only plan-review correlation is session-local.
 	let pendingPlan: { id: string; title: string } | undefined;
 
@@ -487,6 +495,7 @@ export default function ompSwarmExtension(
 						stopStallTimer();
 						autoStart = "armed";
 						idleStoppedAtTasks = null;
+						taskModel = null;
 						store.reset();
 						ctx.ui.notify("Swarm history cleared", "info");
 						break;
@@ -516,6 +525,7 @@ export default function ompSwarmExtension(
 	});
 
 	observe("session_switch", (event, ctx) => {
+		if (ctx.agent?.kind === "main") taskModel = null;
 		if (ctx.agent?.kind === "main" && event.reason === "resume" &&
 			event.previousSessionFile !== ctx.sessionManager?.getSessionFile()) {
 			restoreSession(ctx);
@@ -585,6 +595,21 @@ export default function ompSwarmExtension(
 		return undefined;
 	});
 
+	// Reviewer models are chosen by family, so reviewers are never rerouted.
+	pi.on("before_subagent_spawn", async (event, ctx) => {
+		try {
+			const { agent, modelRole, patterns } = event;
+			if (modelRole !== "task" || typeof agent !== "string" || agent.startsWith("adversarial-reviewer") ||
+				!Array.isArray(patterns) || !patterns.every(pattern => typeof pattern === "string")) return undefined;
+			const pick = await (taskModel ??= choose(ctx.cwd ?? "."));
+			if (!pick) return undefined;
+			return { model: [pick.model, ...patterns.filter(pattern => pattern !== pick.model)], note: pick.note };
+		} catch { /* A failed choice keeps the task role's model. */ }
+		return undefined;
+	});
+
+	observe("session_stop", () => { taskModel = null; });
+
 	observe("tool_result", (event, ctx) => {
 		refreshModel(ctx);
 		if (ctx.agent) store.noteActivity(ctx.agent.id);
@@ -653,6 +678,7 @@ export default function ompSwarmExtension(
 			store.retireMember(ctx.agent.id);
 		} else if (ctx.agent?.kind === "main") {
 			ownership.clear();
+			taskModel = null;
 			stopStallTimer();
 			stopServer();
 		}

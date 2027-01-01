@@ -1,4 +1,4 @@
-"""Pick a cross-family reviewer model ranked by remaining provider quota."""
+"""Pick a reviewer model or the task agents' role, ranked by remaining provider quota."""
 
 import argparse
 import json
@@ -198,6 +198,25 @@ def reviewers(roles: dict[str, str], reports: list[dict[str, Any]], coordinator:
     return groups
 
 
+def pick_worker(roles: dict[str, str], reports: list[dict[str, Any]]) -> dict[str, str]:
+    """The slow role when it has more quota left than the task role, else the task role."""
+    scores: list[tuple[str, float]] = []
+    for role in ("slow", "task"):
+        model = next(iter(_role_models(roles.get(role))), None)
+        score = None if model is None else _provider_remaining(reports, model.split("/", 1)[0], family(model), model)
+        if model is None or score is None:
+            return {"role": "task"}
+        scores.append((model, score))
+    (slow_model, slow), (_, task) = scores
+    if slow <= task:
+        return {"role": "task"}
+    return {
+        "role": "slow",
+        "model": slow_model,
+        "note": f"slow role: {round(slow * 100)}% quota left, task role: {round(task * 100)}%",
+    }
+
+
 def _run_json(cmd: list[str]) -> tuple[Any, str | None]:
     try:
         proc = subprocess.run(
@@ -218,14 +237,18 @@ def _run_json(cmd: list[str]) -> tuple[Any, str | None]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """CLI entrypoint: print ranked cross-family reviewer candidates as JSON."""
+    """CLI entrypoint: print ranked reviewer candidates, or with --worker the task agents' role, as JSON."""
     sys.stdout.reconfigure(encoding="utf-8")
-    parser = argparse.ArgumentParser(description="Pick a cross-family reviewer model by remaining quota.")
+    parser = argparse.ArgumentParser(description="Pick a cross-family reviewer model or the task agents' role by remaining quota.")
     parser.add_argument("--coordinator", action="append", default=[], help="Coordinator author model selector or @role.")
     parser.add_argument("--subagent", action="append", default=[], help="Subagent author model selector or @role.")
     parser.add_argument("--exclude", action="append", default=[], help="Provider/model selector to exclude.")
+    parser.add_argument("--worker", action="store_true", help="Print the role (slow or task) that task agents should start on.")
     args = parser.parse_args(argv)
-    if not (args.coordinator or args.subagent):
+    if args.worker:
+        if args.coordinator or args.subagent or args.exclude:
+            parser.error("--worker takes no other options")
+    elif not (args.coordinator or args.subagent):
         parser.error("at least one --coordinator or --subagent is required")
     if any("/" not in model for model in args.exclude):
         parser.error("--exclude requires a provider/model selector")
@@ -255,6 +278,10 @@ def main(argv: list[str] | None = None) -> int:
         reports: list[dict[str, Any]] = []
     else:
         reports = usage_data["reports"]
+
+    if args.worker:
+        print(json.dumps(pick_worker(roles, reports)))
+        return 0
 
     groups = reviewers(roles, reports, coordinator, subagent, args.exclude)
     print(json.dumps({"reviewers": groups}, indent=2))

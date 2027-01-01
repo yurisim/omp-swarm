@@ -12,7 +12,7 @@ omp plugin package: plan → deterministic preflight (0 model tokens) → task-m
 ## Goals
 
 - **Secure:** code, script, test and build-config changes are reviewed by a model from a different family than the one that wrote them, as long as one is available (docs-only and typo edits skip review). Each file has one author per run unless you order the coordinator to edit it; that file then has two authors. One reviewer from a family that wrote none of the files covers them all. When no such family has quota left, the review may be split in two, so that each part can still be checked by a family that did not write it. If no other family can review some work, a model from the author's family may do it, and the final report says so. Fixes for critical findings get one re-check by the reviewer that found them.
-- **Fast:** checks that need no model run as scripts (plan preflight, barrier). The expensive coordinator model plans, gates and reviews; the cheaper task model writes most of the code.
+- **Fast:** checks that need no model run as scripts (plan preflight, barrier). The expensive coordinator model plans, gates and reviews; the task model, or the slow model when it has more quota left, writes most of the code.
 - **Parallel:** plans are split into slices with disjoint files and fixed contracts, and each wave of slices runs at once.
 - **Measured:** `tools/session_metrics.py` reads omp session transcripts and reports, for each run that spawns `synth`, cost per role, coordinator turns per slice, lines written by role, empty waits and review findings, so each change to the procedure can be compared with earlier runs. JSON-free serial runs spawn no `synth` and are not counted.
 
@@ -82,13 +82,15 @@ The package names no model, only omp model roles (`modelRoles` in `~/.omp/agent/
 |---|---|---|
 | `modelRoles.default` | main session: coordinates, writes wave-0 spec tests and inline edits | coordinator model |
 | `modelRoles.plan` | plan-mode session that writes the plan | coordinator model |
-| `modelRoles.slow` | `adversarial-reviewer` (`model: "@slow"`); advisor of `adversarial-reviewer-alt` (`advisor: "@slow"`) | strong model from another family than default |
+| `modelRoles.slow` | `adversarial-reviewer` (`model: "@slow"`); advisor of `adversarial-reviewer-alt` (`advisor: "@slow"`); also `synth` and generic `task` agents when this role has more quota left than `task` | strong model from another family than default |
 | `modelRoles.task` | `synth` and `adversarial-reviewer-alt` (`model: "@task"`); generic `task` agents; advisor of `adversarial-reviewer` (`advisor: "@task"`) | task model |
 | `modelRoles.advisor` | main-session advisor | any family other than default |
 
 `skills/adversarial-review/pick_reviewer.py` takes the models in these roles, drops the families that wrote the files, and ranks the rest by the quota left in their tightest window (`omp usage`). When a family is assigned from several providers, it uses one of them. Providers and families are both compared in this order: quota not used up, then a role other than `commit`, `memory` or `tiny`, then the most quota left.
 
-It knows the common makers (Claude, GPT and OpenAI's o-series, Gemini and Gemma, Muse, Grok, DeepSeek, Qwen, Mistral, Llama, Kimi, GLM, MiniMax). Any other name, such as one from a local or air-gapped server, counts as its own family, so assigning different models to `default`, `task`, `smol` and `slow` is enough. The script cannot tell that two such names come from the same maker; assign models that differ.
+The extension uses the same quota data to start `synth` and generic `task` agents. It picks the `slow` role when its tightest window has more quota left than the `task` role's, and the `task` role on a tie or when either number is missing. One choice holds until the main session stops. Spawns with an explicit model, reviewers, `sonic` and `scout` are not changed. To turn this off, give both roles the same model.
+
+The script knows the common makers (Claude, GPT and OpenAI's o-series, Gemini and Gemma, Muse, Grok, DeepSeek, Qwen, Mistral, Llama, Kimi, GLM, MiniMax). Any other name, such as one from a local or air-gapped server, counts as its own family, so assigning different models to `default`, `task`, `smol` and `slow` is enough. It cannot tell that two such names come from the same maker; assign models that differ.
 
 No particular vendor is required. Claude, OpenAI or Gemini models may all be missing from your setup: the pipeline uses whatever models you put in the roles (`@slow`, `@task`, `default` and the others). If every role uses one family, reviews still run on the reviewer agent's own role, and the final report marks them as same-family. The vendor and model names in `tests/` (for example `tests/test_pick_reviewer.py`) are sample data. Those tests replace `omp` with a stub that supplies the roles and quota, so they pass without an account at any of these vendors. When you add instructions, scripts or live checks, name a role, never a model.
 

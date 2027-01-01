@@ -90,6 +90,8 @@ The package names no model, only omp model roles (`modelRoles` in `~/.omp/agent/
 
 It knows the common makers (Claude, GPT and OpenAI's o-series, Gemini and Gemma, Muse, Grok, DeepSeek, Qwen, Mistral, Llama, Kimi, GLM, MiniMax). Any other name, such as one from a local or air-gapped server, counts as its own family, so assigning different models to `default`, `task`, `smol` and `slow` is enough. The script cannot tell that two such names come from the same maker; assign models that differ.
 
+No particular vendor is required. Claude, OpenAI or Gemini models may all be missing from your setup: the pipeline uses whatever models you put in the roles (`@slow`, `@task`, `default` and the others). If every role uses one family, reviews still run on the reviewer agent's own role, and the final report marks them as same-family. The vendor and model names in `tests/` (for example `tests/test_pick_reviewer.py`) are sample data. Those tests replace `omp` with a stub that supplies the roles and quota, so they pass without an account at any of these vendors. When you add instructions, scripts or live checks, name a role, never a model.
+
 ## Project contract
 
 Each project's `AGENTS.md` carries a `Pipeline - <project> specifics` section: a barrier command (`--label`, `--expect red`, `--base`, `--full`, `-- <ids>`; writes `.scratch/barrier/<label>.json`) or an integration command, which `skills/adversarial-review/gate.py` runs (its report has the same verdict, patch and untracked fields but no test ids, and is saved in the repository's git directory), test-id format, skip markers, wave-0 red rules, slice-forbidden commands, baseline-worktree setup, KNOWN sources, and review conventions.

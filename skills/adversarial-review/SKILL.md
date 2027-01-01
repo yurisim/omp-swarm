@@ -21,14 +21,12 @@ One review pass per user request, scoped to that request, by a model family that
 The reviewer has only `read`, `grep` and `glob`, so give it files.
 
 1. **Baseline**, before the first edit: `BASE=$(python "<skill-dir>/gate.py" base)`; it includes uncommitted work. Add `--head` when the task is to commit work already in the tree. If it prints `none`, list every file in SCOPE as untracked. Reproduce any failure you call pre-existing on `$BASE` in a separate checkout, set up as AGENTS.md says, and save the output to `local://<topic>-baseline-checks.md`.
-2. **Checks**, before the review: `python "<skill-dir>/gate.py" check --label <topic>-checks --base $BASE -- '<command>'`, in local mode when CI mode changes workers or retries. A pipeline run uses its integration gate instead. In `local://<topic>-checks.md` save the gate JSON path and every `planDeviations` entry (commands or flags that differ from the plan). State no causes: attribution is the reviewer's job.
+2. **Checks**, before the review: `python "<skill-dir>/gate.py" check --label <topic>-checks --base $BASE -- '<command>'`, in local mode when CI mode changes workers or retries. A pipeline run or inline plan uses its integration gate instead. Inline without a barrier, when acceptance is exactly the integration command, run it only through this gate, once, with `--label integrate`, and reuse that JSON's patch, trace and untracked list here; the conditions and the retry after a failure are under "Inline plans" in skill://parallel-fanout section 1. In `local://<topic>-checks.md` save each gate's JSON path, command and result, and every `planDeviations` entry (commands or flags that differ from the plan). State no causes: attribution is the reviewer's job.
 3. **Patch:** the gate JSON's `patch` is OUTPUT; its `untracked` files go in SCOPE to be read whole. For a narrower patch run `python "<skill-dir>/gate.py" patch --label <topic> --base $BASE -- <scoped paths>`; add `--commits` when the deliverable is commits. From a patch, exclude only lockfiles and generated files over 100 KB, and name them in SCOPE. If `patch` is null, pass `OUTPUT: none (all files untracked - read every file in SCOPE whole)`.
 4. **KNOWN:** only defects cited as `path:line` in the project's defect docs, behavior cited as `local://<slug>-plan.md:line` in an approved plan, and failures reproduced on `$BASE`. Never a failure in a test this change added or modified.
 5. **PLAN:** for an approved plan, one selector such as `local://<slug>-plan.md:117-167,480-482` covering the reviewed slices' JSON, the steps they implement, and every plan line KNOWN or PLAN_DEVIATIONS cites. Otherwise `none`.
 
 ## Invoke
-
-Take the concerns from the matching profile in skill://adversarial-review/reviewer.md.
 
 ```json
 {
@@ -36,11 +34,13 @@ Take the concerns from the matching profile in skill://adversarial-review/review
   "tasks": [{
     "agent": "<printed agent>",
     "model": "<printed model>",
-    "task": "Review OUTPUT against INTENT. SCOPE: artifacts: <files; untracked files to read whole>; concerns: <from the profile>; exclusions: <untouched surfaces>.\nBASE: <40-hex sha>\nOUTPUT: <patch path>\nCHECKS: local://<topic>-checks.md\nBASELINE_CHECKS: <local://<topic>-baseline-checks.md or none>\nPLAN: <none, or: local://<slug>-plan.md:<ranges> (read this exact selector with one `read` even though the plan is inlined in your system prompt)>\nPLAN_DEVIATIONS: <verbatim list or none>\nKNOWN: <one per line, or none>\nINTENT: <latest user request verbatim> - <what it must achieve>",
+    "task": "First read skill://adversarial-review/reviewer.md and follow it. Review OUTPUT against INTENT. SCOPE: artifacts: <files; untracked or outside-repository files to read whole; hunks if split><; concerns: task-specific ones, if any><; exclusions: task-specific ones, if any>.\nBASE: <40-hex sha>\nOUTPUT: <patch path>\nCHECKS: local://<topic>-checks.md\nBASELINE_CHECKS: <local://<topic>-baseline-checks.md or none>\nPLAN: <local://<slug>-plan.md:<ranges> or none>\nPLAN_DEVIATIONS: <verbatim list or none>\nKNOWN: <one per line, or none>\nINTENT: <latest user request verbatim> - <what it must achieve>",
     "solutionSpace": "Defect cause open within SCOPE; reviewer reports in-scope breaks only."
   }]
 }
 ```
+
+The reviewer applies the concern profiles in its own instructions; do not look them up or copy them. Add concerns only for risks specific to this task, such as those wave0-review.md and pipeline-audit.md list.
 
 For a plan or answer, OUTPUT is the plan path or the pasted answer, and PLAN and CHECKS are `none`; a plan that claims pre-existing failures also needs BASE and BASELINE_CHECKS.
 

@@ -334,7 +334,7 @@ def _collect_run(session_file: Path, since: str | None, until: str | None, proje
         cost_total=cost_total,
         main_cost_share=run["cost"]["main"] / cost_total if cost_total else 0,
         main_turns_per_slice=run["main_turns"] / run["synth_slices"],
-        small_run=run["lines"]["synth"] < 50,
+        tiny_run=run["lines"]["synth"] < 50,
     )
     return run
 
@@ -348,7 +348,7 @@ def collect(root: Path, since: str | None = None, until: str | None = None, proj
     return sorted(runs, key=lambda run: run["started"])
 
 
-def _text_row(started: str, metrics: tuple, small: str) -> str:
+def _text_row(started: str, metrics: tuple, tiny: str) -> str:
     (
         turns, slices, synth_lines, empty, completed, main, plan, synth, cost, write_lines,
         slow, alt, fallbacks, synth_seconds, synth_wall, conflicts, deviated, _,
@@ -359,7 +359,7 @@ def _text_row(started: str, metrics: tuple, small: str) -> str:
     return (
         f"{started}\t{turns}\t{slices}\t{turns_per_slice:.1f}\t{synth_lines}\t{empty}\t{completed}\t"
         f"{main:.2f}\t{plan:.2f}\t{synth:.2f}\t{main_share:.1%}\t{write_lines}\t{slow}\t{alt}\t{fallbacks}\t"
-        f"{parallel:.2f}\t{conflicts}\t{deviated}\t{small}"
+        f"{parallel:.2f}\t{conflicts}\t{deviated}\t{tiny}"
     )
 
 
@@ -367,7 +367,7 @@ def _print_text(runs: list[dict]) -> None:
     print(
         "STARTED\tMAIN_TURNS\tSYNTH_SLICES\tTURNS/SLICE\tSYNTH_LINES\tEMPTY_WAITS\tCOMPLETED_WAITS\t"
         "MAIN_COST\tPLAN_COST\tSYNTH_COST\tMAIN_COST_SHARE\tSHELL_WRITE_LINES\t"
-        "SLOW_FINDINGS\tALT_FINDINGS\tFALLBACKS\tPARALLEL\tCONFLICTS\tDEVIATED\tSMALL"
+        "SLOW_FINDINGS\tALT_FINDINGS\tFALLBACKS\tPARALLEL\tCONFLICTS\tDEVIATED\tTINY"
     )
     totals = (0,) * 18
     for run in runs:
@@ -378,9 +378,9 @@ def _print_text(runs: list[dict]) -> None:
             run["cost_total"], run["main_shell_file_write_lines"], slow["crit"] + slow["warn"],
             alt["crit"] + alt["warn"], sum(run["fallbacks"].values()), run["synth_seconds"],
             run["synth_wall_seconds"], run["slice_outcomes"]["conflict"], run["slice_outcomes"]["deviated"],
-            run["small_run"],
+            run["tiny_run"],
         )
-        print(_text_row(run["started"], metrics, "small" if run["small_run"] else "-"))
+        print(_text_row(run["started"], metrics, "tiny" if run["tiny_run"] else "-"))
         totals = tuple(a + b for a, b in zip(totals, metrics))
     print(_text_row("TOTAL", totals, str(totals[-1])))
 

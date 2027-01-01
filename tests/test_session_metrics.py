@@ -284,7 +284,7 @@ class SessionMetricsTest(unittest.TestCase):
             lines[0],
             "STARTED\tMAIN_TURNS\tSYNTH_SLICES\tTURNS/SLICE\tSYNTH_LINES\tEMPTY_WAITS\tCOMPLETED_WAITS\t"
             "MAIN_COST\tPLAN_COST\tSYNTH_COST\tMAIN_COST_SHARE\tSHELL_WRITE_LINES\t"
-            "SLOW_FINDINGS\tALT_FINDINGS\tFALLBACKS\tPARALLEL\tCONFLICTS\tDEVIATED\tSMALL",
+            "SLOW_FINDINGS\tALT_FINDINGS\tFALLBACKS\tPARALLEL\tCONFLICTS\tDEVIATED\tTINY",
         )
         columns = lines[0].split("\t")
         rows = [dict(zip(columns, line.split("\t"))) for line in lines[1:]]

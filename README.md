@@ -7,6 +7,8 @@ omp plugin package: plan → deterministic preflight (0 model tokens) → task-m
 - `skills/parallel-fanout/`, `skills/adversarial-review/`: pipeline procedure. The coordinator makes changes of about 100 lines or fewer inline; changes of about 101-300 lines follow the shorter `skills/parallel-fanout/small-run.md`.
 - `agents/synth.md` (task model; `SPEC_CONFLICT` gate), `agents/adversarial-reviewer.md` and `agents/adversarial-reviewer-alt.md`, both loading `skills/adversarial-review/reviewer.md`.
 
+**Known limit:** the coordinator guesses a change's size before it starts. If the guess is too low, a "small" change can grow big and still finish with the small-change steps. This is accepted on purpose: switching steps halfway through is messier than finishing. The tests and the review still run.
+
 ## Goals
 
 - **Secure:** code, script, test and build-config changes are reviewed by a model from a different family than the one that wrote them, as long as one is available (docs-only and typo edits skip review). Each file has one author per run unless you order the coordinator to edit it; that file then has two authors. One reviewer from a family that wrote none of the files covers them all. When no such family has quota left, the review may be split in two, so that each part can still be checked by a family that did not write it. If no other family can review some work, a model from the author's family may do it, and the final report says so. Fixes for critical findings get one re-check by the reviewer that found them.
